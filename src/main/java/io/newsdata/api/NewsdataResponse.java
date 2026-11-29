@@ -6,8 +6,11 @@ import java.util.List;
 import java.util.Map;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+
+import io.newsdata.api.exception.NewsdataException;
 
 /**
  * Top-level envelope returned by every endpoint.
@@ -16,7 +19,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
  * varies by endpoint:
  * <ul>
  *   <li>news endpoints (latest, archive, crypto, market) return an array of articles;
- *   <li>count endpoints return an aggregate object on the final page.
+ *   <li>the count endpoints return one aggregate object when called without an
+ *       {@code interval}, and an array of per-interval counts with one.
  * </ul>
  * Use {@link #articles(ObjectMapper)} / {@link #articlesV2(ObjectMapper)} /
  * {@link #aggregate(ObjectMapper)} to decode it into a typed shape.
@@ -62,13 +66,16 @@ public final class NewsdataResponse {
      * Decode {@code results} as a list of articles. Returns an empty list
      * when {@code results} is empty or not an array (e.g. a count endpoint's
      * aggregate page).
+     *
+     * @throws NewsdataException when the articles cannot be decoded; the
+     *         decoding error is the cause
      */
     public List<Article> articles(ObjectMapper mapper) {
         if (results == null || !results.isArray()) return Collections.emptyList();
         try {
             return mapper.treeToValue(results, mapper.getTypeFactory().constructCollectionType(List.class, Article.class));
-        } catch (Exception e) {
-            return Collections.emptyList();
+        } catch (JsonProcessingException | IllegalArgumentException e) {
+            throw new NewsdataException("could not decode the articles: " + e.getMessage(), e);
         }
     }
 
@@ -84,13 +91,15 @@ public final class NewsdataResponse {
      *
      * @param mapper the mapper to decode with
      * @return the articles, never {@code null}
+     * @throws NewsdataException when the articles cannot be decoded; the
+     *         decoding error is the cause
      */
     public List<ArticleV2> articlesV2(ObjectMapper mapper) {
         if (results == null || !results.isArray()) return Collections.emptyList();
         try {
             return mapper.treeToValue(results, mapper.getTypeFactory().constructCollectionType(List.class, ArticleV2.class));
-        } catch (Exception e) {
-            return Collections.emptyList();
+        } catch (JsonProcessingException | IllegalArgumentException e) {
+            throw new NewsdataException("could not decode the articles: " + e.getMessage(), e);
         }
     }
 

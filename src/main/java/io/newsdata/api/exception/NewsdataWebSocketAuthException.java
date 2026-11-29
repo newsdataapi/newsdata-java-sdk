@@ -16,4 +16,15 @@ public class NewsdataWebSocketAuthException extends NewsdataWebSocketException {
     public NewsdataWebSocketAuthException(String message, Throwable cause) {
         super(message, cause);
     }
+
+    /**
+     * @param message      the server's explanation, or the close reason
+     * @param cause        the underlying failure, or {@code null}
+     * @param responseBody the raw error response the server sent, or {@code null}
+     * @param errorCode    the server's error code, or {@code null}
+     */
+    public NewsdataWebSocketAuthException(String message, Throwable cause, String responseBody,
+                                          String errorCode) {
+        super(message, cause, responseBody, errorCode);
+    }
 }

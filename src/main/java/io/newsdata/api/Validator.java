@@ -13,8 +13,8 @@ import java.util.Map;
 import io.newsdata.api.exception.NewsdataValidationException;
 
 /**
- * Client-side parameter validation and normalization, mirroring the official
- * Python/PHP/Node/Go/Dart clients:
+ * Client-side parameter validation and normalization, before a request is
+ * sent:
  *
  * <ul>
  *   <li>keys are lowercased (the API is case-insensitive);
@@ -65,20 +65,12 @@ final class Validator {
             if (!(rawQuery instanceof String s)) {
                 throw new NewsdataValidationException("rawQuery must be a string", "rawQuery");
             }
-            return parseRawQuery(s, allowed);
+            var values = parseRawQuery(s, allowed);
+            requireDateRange(endpoint, values);
+            return values;
         }
 
-        // Count endpoints require an explicit date range.
-        if (Constants.REQUIRES_DATE_RANGE.contains(endpoint)) {
-            for (var required : List.of("from_date", "to_date")) {
-                var v = lowered.get(required);
-                if (v == null || (v instanceof String s && s.isEmpty())) {
-                    throw new NewsdataValidationException(
-                            required + " is required for the " + endpoint + " endpoint",
-                            required);
-                }
-            }
-        }
+        requireDateRange(endpoint, lowered);
 
         // Mutually-exclusive groups.
         for (var group : Constants.MUTEX_GROUPS) {
@@ -112,6 +104,22 @@ final class Validator {
             out.put(name, coerce(name, entry.getValue()));
         }
         return out;
+    }
+
+    /**
+     * Count endpoints require an explicit date range, whether the dates are
+     * passed as parameters or inside rawQuery.
+     */
+    private static void requireDateRange(String endpoint, Map<String, ?> values) {
+        if (!Constants.REQUIRES_DATE_RANGE.contains(endpoint)) return;
+        for (var required : List.of("from_date", "to_date")) {
+            var v = values.get(required);
+            if (v == null || (v instanceof String s && s.isEmpty())) {
+                throw new NewsdataValidationException(
+                        required + " is required for the " + endpoint + " endpoint",
+                        required);
+            }
+        }
     }
 
     private static String coerce(String name, Object value) {

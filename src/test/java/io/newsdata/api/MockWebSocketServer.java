@@ -20,8 +20,8 @@ import java.util.function.BiConsumer;
 /**
  * A minimal RFC 6455 server for tests — enough to accept the handshake and
  * push text / close frames at the client. Server-to-client frames are unmasked,
- * which keeps the writer trivial; inbound frames are drained and ignored apart
- * from noticing the socket closing.
+ * which keeps the writer trivial. Inbound frames are ignored unless a session
+ * calls {@link Session#answerPings()}, which answers the client's pings.
  *
  * <p>Not a general-purpose implementation: no fragmentation, no extensions, no
  * payloads over 65535 bytes.
@@ -33,6 +33,7 @@ final class MockWebSocketServer implements AutoCloseable {
     private final ServerSocket serverSocket;
     private final Thread acceptor;
     private final AtomicInteger connections = new AtomicInteger();
+    private final AtomicInteger pings = new AtomicInteger();
     private final List<String> queries = new CopyOnWriteArrayList<>();
     private volatile boolean running = true;
 
@@ -71,6 +72,11 @@ final class MockWebSocketServer implements AutoCloseable {
 
     int connectionCount() {
         return connections.get();
+    }
+
+    /** Pings received from the client, over all sessions that answer them. */
+    int pingsReceived() {
+        return pings.get();
     }
 
     /** Query strings seen on each handshake, in order. */
@@ -118,7 +124,7 @@ final class MockWebSocketServer implements AutoCloseable {
                     .getBytes(StandardCharsets.UTF_8));
             out.flush();
 
-            onConnect.accept(new Session(out), n);
+            onConnect.accept(new Session(in, out, pings), n);
         } catch (IOException ignored) {
             // client went away
         }
@@ -146,10 +152,58 @@ final class MockWebSocketServer implements AutoCloseable {
 
     /** Write side of one accepted connection. */
     static final class Session {
+        private final InputStream in;
         private final OutputStream out;
+        private final AtomicInteger pings;
 
-        Session(OutputStream out) {
+        Session(InputStream in, OutputStream out, AtomicInteger pings) {
+            this.in = in;
             this.out = out;
+            this.pings = pings;
+        }
+
+        /**
+         * Answer the client's pings with pongs, in the background, as a live
+         * server does. Reads (masked) client frames until the client closes.
+         */
+        void answerPings() {
+            Thread reader = new Thread(() -> {
+                try {
+                    while (true) {
+                        int b0 = in.read();
+                        int b1 = in.read();
+                        if (b0 < 0 || b1 < 0) return;
+                        int opcode = b0 & 0x0F;
+                        long length = b1 & 0x7F;
+                        if (length == 126) {
+                            length = (in.read() << 8) | in.read();
+                        } else if (length == 127) {
+                            length = 0;
+                            for (int i = 0; i < 8; i++) length = (length << 8) | in.read();
+                        }
+                        byte[] mask = (b1 & 0x80) != 0 ? in.readNBytes(4) : null;
+                        byte[] payload = in.readNBytes((int) length);
+                        if (mask != null) {
+                            for (int i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4];
+                        }
+                        if (opcode == 0x9) {
+                            pings.incrementAndGet();
+                            synchronized (out) {
+                                out.write(0x8A); // FIN + pong
+                                out.write(payload.length);
+                                out.write(payload);
+                                out.flush();
+                            }
+                        } else if (opcode == 0x8) {
+                            return; // client closed
+                        }
+                    }
+                } catch (IOException ignored) {
+                    // connection gone
+                }
+            });
+            reader.setDaemon(true);
+            reader.start();
         }
 
         /** Send one unmasked text frame. */

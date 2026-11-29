@@ -79,7 +79,7 @@ public final class NewsDataApiClient {
             throw new NewsdataValidationException("apiKey must be a non-empty string", "apiKey");
         }
         this.apiKey = b.apiKey;
-        this.baseUrl = b.baseUrl.endsWith("/") ? b.baseUrl : b.baseUrl + "/";
+        this.baseUrl = checkedBaseUrl(b.baseUrl);
         this.timeout = b.timeout;
         this.maxRetries = Math.max(1, b.maxRetries);
         this.retryBackoff = b.retryBackoff;
@@ -241,10 +241,13 @@ public final class NewsDataApiClient {
      * the existing id is in its response body.
      */
     public NewsdataResponse websocketRegister(Map<String, Object> params) {
-        Map<String, Object> withType = new LinkedHashMap<>(
-                params == null ? Map.of() : params);
-        withType.put("news_type", Constants.WS_NEWS_TYPE);
-        return request(Endpoint.WEBSOCKET_REGISTER.key(), withType);
+        String endpoint = Endpoint.WEBSOCKET_REGISTER.key();
+        // news_type names the feed; it is added after validation, so a
+        // rawQuery (which must be the only caller parameter) works too.
+        Map<String, String> encoded = new LinkedHashMap<>(
+                Validator.validateAndEncode(endpoint, params == null ? Map.of() : params));
+        encoded.put("news_type", Constants.WS_NEWS_TYPE);
+        return send(endpoint, encoded);
     }
 
     /**
@@ -290,12 +293,14 @@ public final class NewsDataApiClient {
             throw new NewsdataValidationException(
                     "scrollAll is not supported for the sources endpoint");
         }
-        Map<String, Object> req = new LinkedHashMap<>(params);
+        // Validated once: later pages only add the cursor (a rawQuery must stay
+        // the only caller parameter, so it cannot be validated again with it).
+        Map<String, String> req = new LinkedHashMap<>(Validator.validateAndEncode(endpoint.key(), params));
         ArrayNode merged = objectMapper.createArrayNode();
         NewsdataResponse last = null;
         int total = 0;
         for (;;) {
-            NewsdataResponse resp = request(endpoint.key(), req);
+            NewsdataResponse resp = send(endpoint.key(), req);
             last = resp;
             total = resp.totalResults() != 0 ? resp.totalResults() : total;
             JsonNode results = resp.results();
@@ -329,8 +334,10 @@ public final class NewsDataApiClient {
             throw new NewsdataValidationException(
                     "paginate is not supported for the sources endpoint");
         }
+        // Validated once, before the first page; later pages only add the cursor.
+        Map<String, String> validated = Validator.validateAndEncode(endpoint.key(), params);
         Iterator<NewsdataResponse> it = new Iterator<>() {
-            private final Map<String, Object> req = new LinkedHashMap<>(params);
+            private final Map<String, String> req = new LinkedHashMap<>(validated);
             private NewsdataResponse next;
             private boolean done = false;
             private boolean primed = false;
@@ -355,8 +362,14 @@ public final class NewsDataApiClient {
                 return out;
             }
 
+            private boolean fetched = false;
+
             private void advance() {
-                NewsdataResponse resp = request(endpoint.key(), req);
+                // Wait between pages, only once the caller asks for the next
+                // one: a page is handed over as soon as it arrives.
+                if (fetched) sleep(paginationDelay);
+                fetched = true;
+                NewsdataResponse resp = send(endpoint.key(), req);
                 next = resp;
                 // Count endpoints return an object on the final page.
                 JsonNode results = resp.results();
@@ -370,7 +383,6 @@ public final class NewsDataApiClient {
                     return;
                 }
                 req.put("page", nextPage);
-                sleep(paginationDelay);
             }
         };
         return StreamSupport.stream(
@@ -380,9 +392,14 @@ public final class NewsDataApiClient {
 
     // ---- internals -------------------------------------------------------
 
-    /** Visible for tests. */
+    /** Validate {@code params} and send the request. Visible for tests. */
     NewsdataResponse request(String endpoint, Map<String, Object> params) {
-        Map<String, String> encoded = Validator.validateAndEncode(endpoint, params);
+        return send(endpoint, Validator.validateAndEncode(endpoint, params));
+    }
+
+    /** Send already-validated, encoded parameters, with retries. */
+    private NewsdataResponse send(String endpoint, Map<String, String> validated) {
+        Map<String, String> encoded = new LinkedHashMap<>(validated);
         encoded.put("apikey", apiKey);
         String path = Constants.ENDPOINT_PATHS.get(endpoint);
         String url = baseUrl + path + "?" + buildQuery(encoded);
@@ -392,10 +409,18 @@ public final class NewsDataApiClient {
         Exception last = null;
         for (int attempt = 1; attempt <= maxRetries; attempt++) {
             log("info", method + " " + logUrl + " (attempt " + attempt + "/" + maxRetries + ")");
+            URI uri;
+            try {
+                uri = URI.create(url);
+            } catch (IllegalArgumentException e) {
+                // The message quotes the URL, API key included.
+                throw new NewsdataValidationException(
+                        "invalid request URL: " + redactApiKey(String.valueOf(e.getMessage())), "baseUrl");
+            }
             HttpResponse<String> resp;
             try {
                 HttpRequest req = HttpRequest.newBuilder()
-                        .uri(URI.create(url))
+                        .uri(uri)
                         .timeout(timeout)
                         .header("Accept", "application/json")
                         .method(method, HttpRequest.BodyPublishers.noBody())
@@ -403,10 +428,12 @@ public final class NewsDataApiClient {
                 resp = httpClient.send(req, BodyHandlers.ofString());
             } catch (IOException e) {
                 last = e;
+                // e.g. "java.net.ConnectException": some causes carry no message.
+                String cause = redactApiKey(e.toString());
                 if (attempt >= maxRetries) {
-                    throw new NewsdataNetworkException("network error after " + maxRetries + " attempts: " + e.getMessage(), e);
+                    throw new NewsdataNetworkException("network error after " + maxRetries + " attempts: " + cause, e);
                 }
-                log("warn", "network error: " + e.getMessage());
+                log("warn", "network error: " + cause);
                 sleep(backoff(attempt));
                 continue;
             } catch (InterruptedException e) {
@@ -453,11 +480,19 @@ public final class NewsDataApiClient {
                 if (quotaError != null) {
                     throw quotaError.create(message, 429, body, retryAfter);
                 }
-                if (attempt >= maxRetries) {
+                // A Retry-After longer than retryBackoffMax is left to the caller.
+                boolean waitTooLong = retryAfter * 1000L > retryBackoffMax.toMillis();
+                if (attempt >= maxRetries || waitTooLong) {
                     throw new NewsdataRateLimitException(message, 429, body, retryAfter);
                 }
-                Duration wait = retryAfter > 0 ? Duration.ofSeconds(retryAfter) : backoff(attempt);
-                log("warn", "429 rate limit; sleeping " + wait.toMillis() + "ms");
+                // Retry-After is in whole seconds: one second more keeps the retry
+                // from arriving just before the limit resets. Without a usable
+                // header, the exponential backoff applies.
+                boolean hasRetryAfter = retryAfter > 0 || resp.headers().firstValue("retry-after")
+                        .map(v -> v.trim().equals("0")).orElse(false);
+                Duration wait = hasRetryAfter ? Duration.ofSeconds(retryAfter + 1L) : backoff(attempt);
+                log("warn", "429 rate limit (attempt " + attempt + "/" + maxRetries + "); sleeping "
+                        + wait.toMillis() + "ms");
                 sleep(wait);
                 continue;
             }
@@ -480,6 +515,19 @@ public final class NewsDataApiClient {
         }
         // Defensive — loop returns or throws above.
         throw new NewsdataException("request to " + endpoint + " did not complete (maxRetries=" + maxRetries + ", lastError=" + last + ")");
+    }
+
+    /** The base URL, ending with a slash; rejects one that is not an absolute URL. */
+    private static String checkedBaseUrl(String baseUrl) {
+        String normalized = baseUrl == null ? "" : (baseUrl.endsWith("/") ? baseUrl : baseUrl + "/");
+        try {
+            if (!URI.create(normalized).isAbsolute()) {
+                throw new IllegalArgumentException("not an absolute URL: " + normalized);
+            }
+        } catch (IllegalArgumentException e) {
+            throw new NewsdataValidationException("invalid baseUrl: " + e.getMessage(), "baseUrl");
+        }
+        return normalized;
     }
 
     private Duration backoff(int attempt) {

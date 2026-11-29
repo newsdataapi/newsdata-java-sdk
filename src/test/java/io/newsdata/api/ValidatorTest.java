@@ -116,6 +116,25 @@ class ValidatorTest {
     }
 
     @Test
+    void countRawQueryMustCarryBothDates() {
+        var noTo = assertThrows(NewsdataValidationException.class,
+                () -> Validator.validateAndEncode("count", m("rawQuery", "q=x&from_date=2024-01-01")));
+        assertEquals("to_date", noTo.param());
+        var noFrom = assertThrows(NewsdataValidationException.class,
+                () -> Validator.validateAndEncode("crypto_count", m("rawQuery", "coin=btc")));
+        assertEquals("from_date", noFrom.param());
+    }
+
+    @Test
+    void countRawQueryWithBothDatesAccepted() {
+        var out = Validator.validateAndEncode("market_count",
+                m("rawQuery", "q=x&from_date=2024-01-01&to_date=2024-01-02"));
+        assertEquals("2024-01-01", out.get("from_date"));
+        assertEquals("2024-01-02", out.get("to_date"));
+        assertEquals("x", out.get("q"));
+    }
+
+    @Test
     void rawQueryParsedAndValidated() {
         var out = Validator.validateAndEncode("latest", m("rawQuery", "q=foo&country=us"));
         assertEquals("foo", out.get("q"));

@@ -1,18 +1,25 @@
 package io.newsdata.api;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
@@ -245,6 +252,261 @@ class NewsDataApiWebSocketTest {
         assertThrows(NewsdataValidationException.class, () -> ws.stream("reg-1", null));
     }
 
+    // ---- refusals: the server's error frame ----------------------------------
+    // On a refusal the server accepts the handshake, sends ONE error frame and
+    // closes. The frame never reaches the handler; it is raised with the close.
+
+    private static String errorFrame(String code, String message) {
+        return "{\"status\":\"error\",\"results\":{\"message\":\"" + message
+                + "\",\"code\":\"" + code + "\"}}";
+    }
+
+    @Test
+    @Timeout(20)
+    void aRefusedStreamRaisesTheServerMessageAndNeverCallsTheHandler() throws Exception {
+        String message = "Your API key is invalid or the registration was not found.";
+        try (MockWebSocketServer server = new MockWebSocketServer(101, (session, n) -> {
+            try {
+                session.sendText(errorFrame("Unauthorized", message));
+                session.sendClose(1008, "Unauthorized");
+                session.hold(200);
+            } catch (IOException ignored) {
+                // client closed
+            }
+        })) {
+            // reconnect stays on: a permanent rejection must not be retried.
+            var ws = NewsDataApiWebSocket.builder(client())
+                    .baseUrl(server.url())
+                    .reconnectDelay(Duration.ofMillis(5))
+                    .build();
+            AtomicInteger handled = new AtomicInteger();
+
+            var err = assertThrows(NewsdataWebSocketAuthException.class,
+                    () -> ws.stream("reg-1", response -> {
+                        handled.incrementAndGet();
+                        return true;
+                    }));
+
+            assertEquals(message, err.getMessage());
+            assertEquals("Unauthorized", err.errorCode());
+            assertTrue(err.responseBody() != null && err.responseBody().contains("\"Unauthorized\""),
+                    "responseBody: " + err.responseBody());
+            assertEquals(0, handled.get(), "the error frame must not be handed over as news");
+            assertEquals(1, server.connectionCount());
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void anErrorFrameThenClose1011WithReconnectOffRaisesAStreamError() throws Exception {
+        try (MockWebSocketServer server = new MockWebSocketServer(101, (session, n) -> {
+            try {
+                session.sendText(errorFrame("ServerError", "Something went wrong on our side."));
+                session.sendClose(1011, "ServerError");
+                session.hold(200);
+            } catch (IOException ignored) {
+                // client closed
+            }
+        })) {
+            var ws = NewsDataApiWebSocket.builder(client())
+                    .baseUrl(server.url())
+                    .reconnect(false)
+                    .build();
+            AtomicInteger handled = new AtomicInteger();
+
+            var err = assertThrows(NewsdataWebSocketException.class,
+                    () -> ws.stream("reg-1", response -> {
+                        handled.incrementAndGet();
+                        return true;
+                    }));
+
+            assertFalse(err instanceof NewsdataWebSocketAuthException, "1011 is transient");
+            assertEquals("Something went wrong on our side.", err.getMessage());
+            assertEquals("ServerError", err.errorCode());
+            assertEquals(0, handled.get());
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void anErrorFrameThenANormalCloseEndsQuietlyWithReconnectOff() throws Exception {
+        // A clean close is not an error, even after an error frame.
+        try (MockWebSocketServer server = new MockWebSocketServer(101, (session, n) -> {
+            try {
+                session.sendText(errorFrame("ServerError", "closing"));
+                session.sendClose(1000, "");
+                session.hold(200);
+            } catch (IOException ignored) {
+                // client closed
+            }
+        })) {
+            var ws = NewsDataApiWebSocket.builder(client())
+                    .baseUrl(server.url())
+                    .reconnect(false)
+                    .build();
+            AtomicInteger handled = new AtomicInteger();
+
+            ws.stream("reg-1", response -> {
+                handled.incrementAndGet();
+                return true;
+            });
+
+            assertEquals(0, handled.get());
+        }
+    }
+
+    // ---- reconnect delay --------------------------------------------------------
+
+    private static final Pattern RECONNECTING_IN = Pattern.compile("reconnecting .* in (\\d+)ms");
+
+    @Test
+    @Timeout(30)
+    void theReconnectDelayResetsOnConnectButGrowsWhileTheServerRefuses() throws Exception {
+        List<Long> delays = new CopyOnWriteArrayList<>();
+        NewsDataApiClient logging = NewsDataApiClient.builder()
+                .apiKey("key").baseUrl(baseUrl)
+                .logger((level, message) -> {
+                    Matcher m = RECONNECTING_IN.matcher(message);
+                    if (m.find()) delays.add(Long.parseLong(m.group(1)));
+                })
+                .build();
+        try (MockWebSocketServer server = new MockWebSocketServer(101, (session, n) -> {
+            try {
+                if (n <= 3) { // accept, refuse, close 1011
+                    session.sendText(errorFrame("ServerError", "temporarily unavailable"));
+                    session.sendClose(1011, "ServerError");
+                } else if (n == 4) { // a healthy connection that drops
+                    session.sendClose(1011, "restart");
+                } else {
+                    session.sendText(articleFrame("a1", "finally"));
+                }
+                session.hold(300);
+            } catch (IOException ignored) {
+                // client closed
+            }
+        })) {
+            var ws = NewsDataApiWebSocket.builder(logging)
+                    .baseUrl(server.url())
+                    .reconnectDelay(Duration.ofMillis(20))
+                    .reconnectDelayMax(Duration.ofSeconds(5))
+                    .build();
+
+            ws.stream("reg-1", response -> !"success".equals(response.status()));
+
+            // 20, 40, 80: refused connections keep backing off. 20: a connection
+            // the server did not refuse resets the delay.
+            assertEquals(List.of(20L, 40L, 80L, 20L), delays);
+        }
+    }
+
+    // ---- close() from another thread ----------------------------------------
+
+    /** Run {@code ws.stream} on a daemon thread; the latch opens when it returns. */
+    private static CountDownLatch streamInBackground(NewsDataApiWebSocket ws) {
+        CountDownLatch done = new CountDownLatch(1);
+        Thread t = new Thread(() -> {
+            try {
+                ws.stream("reg-1", response -> true);
+            } catch (RuntimeException ignored) {
+                // the outcome is checked through the latch
+            } finally {
+                done.countDown();
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+        return done;
+    }
+
+    @Test
+    @Timeout(30)
+    void closeFromAnotherThreadEndsAnIdleStream() throws Exception {
+        try (MockWebSocketServer server = new MockWebSocketServer(101, (session, n) -> session.hold(15_000))) {
+            var ws = NewsDataApiWebSocket.builder(client()).baseUrl(server.url()).build();
+            CountDownLatch done = streamInBackground(ws);
+            for (int i = 0; i < 100 && server.connectionCount() == 0; i++) Thread.sleep(20);
+            Thread.sleep(200); // connected and idle
+
+            ws.close();
+
+            assertTrue(done.await(1, TimeUnit.SECONDS), "stream() was still blocked 1 s after close()");
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void closeDuringTheHandshakeEndsTheStream() throws Exception {
+        // Accepts the TCP connection but never answers the upgrade request.
+        try (ServerSocket silent = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            var ws = NewsDataApiWebSocket.builder(client())
+                    .baseUrl("ws://127.0.0.1:" + silent.getLocalPort() + "/ws/event")
+                    .handshakeTimeout(Duration.ofSeconds(10))
+                    .build();
+            CountDownLatch done = streamInBackground(ws);
+            Thread.sleep(300); // handshake in progress
+
+            ws.close();
+
+            assertTrue(done.await(1, TimeUnit.SECONDS), "stream() was still blocked 1 s after close()");
+        }
+    }
+
+    // ---- keepalive --------------------------------------------------------------
+
+    @Test
+    @Timeout(30)
+    void aConnectionThatStopsAnsweringIsDroppedByTheKeepalive() throws Exception {
+        // The server goes silent and never answers pings: a half-open connection.
+        try (MockWebSocketServer server = new MockWebSocketServer(101, (session, n) -> session.hold(10_000))) {
+            var ws = NewsDataApiWebSocket.builder(client())
+                    .baseUrl(server.url())
+                    .reconnect(false)
+                    .pingInterval(Duration.ofMillis(200))
+                    .pingTimeout(Duration.ofMillis(200))
+                    .build();
+
+            long started = System.nanoTime();
+            var err = assertThrows(NewsdataWebSocketException.class,
+                    () -> ws.stream("reg-1", response -> true));
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+            assertFalse(err instanceof NewsdataWebSocketAuthException);
+            assertTrue(elapsedMs < 5_000, "dead connection noticed after " + elapsedMs + " ms");
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void aQuietConnectionThatAnswersPingsKeepsStreaming() throws Exception {
+        try (MockWebSocketServer server = new MockWebSocketServer(101, (session, n) -> {
+            session.answerPings();
+            session.hold(1_000); // quiet for longer than pingInterval + pingTimeout
+            try {
+                session.sendText(articleFrame("a1", "late news"));
+            } catch (IOException ignored) {
+                // client closed
+            }
+            session.hold(500);
+        })) {
+            var ws = NewsDataApiWebSocket.builder(client())
+                    .baseUrl(server.url())
+                    .reconnect(false)
+                    .pingInterval(Duration.ofMillis(200))
+                    .pingTimeout(Duration.ofMillis(200))
+                    .build();
+            AtomicReference<String> got = new AtomicReference<>();
+
+            ws.stream("reg-1", response -> {
+                got.set(response.results().get(0).path("title").asText());
+                return false;
+            });
+
+            assertEquals("late news", got.get());
+            assertEquals(1, server.connectionCount(), "a quiet connection is not dropped");
+            assertTrue(server.pingsReceived() >= 2, "pings sent: " + server.pingsReceived());
+        }
+    }
+
     // ---- query management -------------------------------------------------
 
     @Test
@@ -264,6 +526,35 @@ class NewsDataApiWebSocketTest {
         assertTrue(query.get().contains("news_type=news"), query.get());
         assertTrue(query.get().contains("q=bitcoin"), query.get());
         assertEquals("reg-9", response.results().path("registration_id").asText());
+    }
+
+    @Test
+    void websocketRegisterWithRawQuerySendsItsParametersPlusNewsType() {
+        AtomicReference<String> query = new AtomicReference<>();
+        handleV2("websocket/register", exchange -> {
+            query.set(exchange.getRequestURI().getQuery());
+            respond(exchange, 200,
+                    "{\"status\":\"success\",\"results\":{\"registration_id\":\"reg-9\"}}");
+        });
+
+        client().websocketRegister(Params.of().with("rawQuery", "q=bitcoin&language=en"));
+
+        assertTrue(query.get().contains("q=bitcoin"), query.get());
+        assertTrue(query.get().contains("language=en"), query.get());
+        assertTrue(query.get().contains("news_type=news"), query.get());
+    }
+
+    @Test
+    void websocketRegisterRejectsACallerSuppliedNewsType() {
+        AtomicInteger calls = new AtomicInteger();
+        handleV2("websocket/register", exchange -> {
+            calls.incrementAndGet();
+            respond(exchange, 200, "{\"status\":\"success\",\"results\":{}}");
+        });
+
+        assertThrows(NewsdataValidationException.class,
+                () -> client().websocketRegister(Params.of().with("q", "x").with("news_type", "market")));
+        assertEquals(0, calls.get(), "nothing may be sent");
     }
 
     @Test

@@ -78,10 +78,12 @@ final class ExampleUsage {
                 .apiKey(System.getenv("NEWSDATA_API_KEY"))
                 .build();
 
+        // Without an interval the count is one aggregate object; with one
+        // ("day", "hour", ...) results is a list of per-interval counts and
+        // aggregate() returns null.
         NewsdataResponse resp = client.count(Params.of()
                 .with("from_date", "2024-01-01")
                 .with("to_date", "2024-01-31")
-                .with("interval", "day")
                 .with("q", "election"));
 
         System.out.println(resp.aggregate(client.objectMapper()));

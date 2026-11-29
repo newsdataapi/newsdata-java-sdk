@@ -12,7 +12,7 @@ import java.util.Set;
 /**
  * Static configuration: base URL, endpoint paths, HTTP defaults, and the
  * per-endpoint accepted-parameter sets. Mirrors the server-side filter
- * mapping and the official Python/PHP/Node/Go/Dart clients.
+ * mapping.
  *
  * <p>Parameter names are stored lowercase here; user-supplied keys are
  * lowercased before validation (the API is case-insensitive, so
@@ -101,6 +101,12 @@ public final class Constants {
 
     /** Bound on the opening handshake. */
     public static final Duration WS_HANDSHAKE_TIMEOUT = Duration.ofSeconds(10);
+
+    /** Keepalive: silence after which the client sends a ping. */
+    public static final Duration WS_PING_INTERVAL = Duration.ofSeconds(20);
+
+    /** Keepalive: how long to wait for anything after a ping before the connection counts as dead. */
+    public static final Duration WS_PING_TIMEOUT = Duration.ofSeconds(20);
 
     /**
      * Error codes on a 429 that waiting cannot fix, so they are never retried.
@@ -294,14 +300,15 @@ public final class Constants {
             // Real-time query registration. The real-time service is v2 only,
             // so these are the v2 filter names. No date or paging filters apply
             // — a registered query matches news as it is published.
-            // `news_type` is set by websocketRegister, not by the caller.
+            // `news_type` is not accepted from the caller: websocketRegister
+            // adds it after validation (so it also works with rawQuery).
             Map.entry("websocket_register", Set.of(
                     "q", "q_in_title", "q_in_meta", "country", "exclude_country",
                     "category", "exclude_category", "language", "exclude_language",
                     "source_url", "exclude_source_url", "source_priority", "timezone",
                     "content", "image", "video", "remove_duplicate", "tag", "sentiment",
                     "sentiment_score", "region", "organization", "creator", "datatype",
-                    "exclude_field", "news_type"
+                    "exclude_field"
             )),
             Map.entry("websocket_fetch", Set.<String>of()),
             Map.entry("websocket_delete", Set.of("registration_id"))

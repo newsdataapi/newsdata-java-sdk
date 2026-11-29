@@ -5,6 +5,7 @@ import java.util.Map;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 
 /**
  * One news article from API v1 of the Newsdata.io API.
@@ -16,6 +17,15 @@ import com.fasterxml.jackson.annotation.JsonProperty;
  * {@code article.getTitle()}.
  *
  * <p>JSON keys use the API's snake_case; component names are camelCase.
+ *
+ * <p>The crypto endpoint fills {@code coin}; the market endpoint fills
+ * {@code symbol} and {@code marketId}.
+ *
+ * <p>On plans without the AI add-ons the API sends a plain notice string in
+ * place of some fields: a list field then holds that one notice (see
+ * {@link ArticleV2#isPlanNotice(String)}) and {@code sentimentStats} is
+ * {@code null}. A field the API does not send (or sends as {@code null}) is
+ * {@code null}.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record Article(
@@ -24,8 +34,8 @@ public record Article(
         @JsonProperty("link") String link,
         @JsonProperty("description") String description,
         @JsonProperty("content") String content,
-        @JsonProperty("keywords") List<String> keywords,
-        @JsonProperty("creator") List<String> creator,
+        @JsonProperty("keywords") @JsonDeserialize(using = NullableStringListDeserializer.class) List<String> keywords,
+        @JsonProperty("creator") @JsonDeserialize(using = NullableStringListDeserializer.class) List<String> creator,
         @JsonProperty("video_url") String videoUrl,
         @JsonProperty("image_url") String imageUrl,
         @JsonProperty("pubDate") String pubDate,
@@ -36,14 +46,37 @@ public record Article(
         @JsonProperty("source_icon") String sourceIcon,
         @JsonProperty("source_name") String sourceName,
         @JsonProperty("language") String language,
-        @JsonProperty("country") List<String> country,
-        @JsonProperty("category") List<String> category,
-        @JsonProperty("ai_tag") List<String> aiTag,
-        @JsonProperty("ai_region") List<String> aiRegion,
-        @JsonProperty("ai_org") List<String> aiOrg,
+        @JsonProperty("country") @JsonDeserialize(using = NullableStringListDeserializer.class) List<String> country,
+        @JsonProperty("category") @JsonDeserialize(using = NullableStringListDeserializer.class) List<String> category,
+        @JsonProperty("ai_tag") @JsonDeserialize(using = NullableStringListDeserializer.class) List<String> aiTag,
+        @JsonProperty("ai_region") @JsonDeserialize(using = NullableStringListDeserializer.class) List<String> aiRegion,
+        @JsonProperty("ai_org") @JsonDeserialize(using = NullableStringListDeserializer.class) List<String> aiOrg,
         @JsonProperty("sentiment") String sentiment,
-        @JsonProperty("sentiment_stats") Map<String, Object> sentimentStats,
+        @JsonProperty("sentiment_stats") @JsonDeserialize(using = LenientMapDeserializer.class)
+        Map<String, Object> sentimentStats,
         @JsonProperty("datatype") String dataType,
-        @JsonProperty("symbol") List<String> symbol,
-        @JsonProperty("market_id") List<String> marketId
-) {}
+        @JsonProperty("symbol") @JsonDeserialize(using = NullableStringListDeserializer.class) List<String> symbol,
+        @JsonProperty("market_id") @JsonDeserialize(using = NullableStringListDeserializer.class) List<String> marketId,
+        @JsonProperty("fetched_at") String fetchedAt,
+        @JsonProperty("ai_summary") String aiSummary,
+        @JsonProperty("duplicate") Boolean duplicate,
+        @JsonProperty("coin") @JsonDeserialize(using = NullableStringListDeserializer.class) List<String> coin
+) {
+    /**
+     * The constructor from before {@code fetchedAt}, {@code aiSummary},
+     * {@code duplicate} and {@code coin} were added; those four are
+     * {@code null}. Kept so code that builds articles by hand still compiles.
+     */
+    public Article(String articleId, String title, String link, String description, String content,
+            List<String> keywords, List<String> creator, String videoUrl, String imageUrl,
+            String pubDate, String pubDateTZ, String sourceId, Integer sourcePriority, String sourceUrl,
+            String sourceIcon, String sourceName, String language, List<String> country,
+            List<String> category, List<String> aiTag, List<String> aiRegion, List<String> aiOrg,
+            String sentiment, Map<String, Object> sentimentStats, String dataType, List<String> symbol,
+            List<String> marketId) {
+        this(articleId, title, link, description, content, keywords, creator, videoUrl, imageUrl,
+                pubDate, pubDateTZ, sourceId, sourcePriority, sourceUrl, sourceIcon, sourceName,
+                language, country, category, aiTag, aiRegion, aiOrg, sentiment, sentimentStats,
+                dataType, symbol, marketId, null, null, null, null);
+    }
+}
