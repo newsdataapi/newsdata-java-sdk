@@ -13,10 +13,11 @@
 </div>
 
 Official Java client (SDK) for the [Newsdata.io](https://newsdata.io) News
-API. Wraps every endpoint (`latest`, `archive`, `sources`, `crypto`, `market`,
-`count`, `crypto/count`, `market/count`) with client-side parameter
-validation, automatic retries with exponential backoff, lazy `Stream`-based
-pagination, and a typed exception hierarchy.
+API. Wraps every API v2 endpoint (`news`, `market`, `crypto`, `sources`,
+`count/news`, `count/market`, `count/crypto`) and the real-time WebSocket
+service, plus the v1 endpoints, with client-side parameter validation,
+automatic retries with exponential backoff, lazy `Stream`-based pagination,
+and a typed exception hierarchy.
 
 Built on Java 17's built-in `java.net.http.HttpClient` — the only runtime
 dependency is Jackson for JSON. Thread-safe.
@@ -28,18 +29,18 @@ dependency is Jackson for JSON. Thread-safe.
 <dependency>
     <groupId>io.newsdata</groupId>
     <artifactId>newsdataapi</artifactId>
-    <version>0.4.0</version>
+    <version>0.5.0</version>
 </dependency>
 ```
 
 ### Gradle (Kotlin DSL)
 ```kotlin
-implementation("io.newsdata:newsdataapi:0.4.0")
+implementation("io.newsdata:newsdataapi:0.5.0")
 ```
 
 ### Gradle (Groovy DSL)
 ```groovy
-implementation 'io.newsdata:newsdataapi:0.4.0'
+implementation 'io.newsdata:newsdataapi:0.5.0'
 ```
 
 ## Quickstart
@@ -52,13 +53,13 @@ NewsDataApiClient client = NewsDataApiClient.builder()
         .apiKey(System.getenv("NEWSDATA_API_KEY"))
         .build();
 
-NewsdataResponse resp = client.latest(Params.of()
+NewsdataResponse resp = client.newsV2(Params.of()
         .with("q", "bitcoin")
         .with("country", List.of("us", "gb"))
         .with("language", List.of("en")));
 
-for (Article article : resp.articles(client.objectMapper())) {
-    System.out.println(article.title() + " - " + article.link());
+for (ArticleV2 article : resp.articlesV2(client.objectMapper())) {
+    System.out.println(article.title() + " - " + article.url());
 }
 ```
 
@@ -75,9 +76,9 @@ unchanged.
 | `client.marketV2(params)` | `/2/market` | Market / financial news |
 | `client.cryptoV2(params)` | `/2/crypto` | Cryptocurrency news |
 | `client.sourcesV2(params)` | `/2/sources` | Available sources (single page) |
-| `client.countNewsV2(params)` | `/2/count/news` | Aggregate news counts |
-| `client.countMarketV2(params)` | `/2/count/market` | Aggregate market counts |
-| `client.countCryptoV2(params)` | `/2/count/crypto` | Aggregate crypto counts |
+| `client.countNewsV2(params)` | `/2/count/news` | News counts per time interval |
+| `client.countMarketV2(params)` | `/2/count/market` | Market news counts per time interval |
+| `client.countCryptoV2(params)` | `/2/count/crypto` | Crypto news counts per time interval |
 | `client.websocketRegister(params)` | `/2/websocket/register` | Register a real-time query |
 | `client.websocketFetch()` | `/2/websocket/fetch` | List registered queries |
 | `client.websocketDelete(id)` | `/2/websocket/delete` | Delete a registered query |
@@ -103,11 +104,13 @@ NewsdataResponse resp = client.newsV2(Params.of()
         .with("content", true));
 ```
 
+`params` is a `Map<String, Object>`. Use the bundled [`Params`](src/main/java/io/newsdata/api/Params.java) helper for fluent construction — `null` values are dropped automatically so you can chain optional fields without `if`-guards. Values may be `String`, `Number`, or `Collection<String>` (sent comma-joined), except that `size` takes an `Integer` or `Long` (or an integer `String` such as `"10"`), `sentiment_score` a finite `Number` (or a decimal `String` such as `"0.5"`), and the boolean flags (see [Client-side validation](#client-side-validation)) a `Boolean`. Parameter names are case-insensitive — `Q_IN_TITLE` and `q_in_title` are equivalent.
+
 The v2 envelope spells its total and cursor `total_results` / `next_page`
-where v1 spells them `totalResults` / `nextPage`. `NewsdataResponse` reads
-either, so `totalResults()`, `nextPage()`, `scrollAll` and `paginate` behave
-the same whichever version answered. Pass `Endpoint.NEWS_V2` and friends to
-the pagination helpers.
+where v1 spells them `totalResults` / `nextPage`. The client reads either
+when it builds the `NewsdataResponse`, so `totalResults()`, `nextPage()`,
+`scrollAll` and `paginate` behave the same whichever version answered. Pass
+`Endpoint.NEWS_V2` and friends to the pagination helpers.
 
 There is no `/2/archive` — `newsV2` covers historical news through
 `from_date` / `to_date`.
@@ -123,9 +126,19 @@ NewsdataResponse resp = client.newsV2(Params.of().with("q", "bitcoin"));
 
 for (ArticleV2 a : resp.articlesV2(client.objectMapper())) {
     System.out.println(a.title() + " " + a.url() + " " + a.publishedAt());
-    System.out.println(a.source().name() + " " + a.source().priority());
-    System.out.println(a.media().imageUrl());
-    System.out.println(a.ai().summary() + " " + a.ai().sentiment().label() + " " + a.ai().tag());
+    // A group the API did not send is null, so check it before reading it.
+    if (a.source() != null) {
+        System.out.println(a.source().name() + " " + a.source().priority());
+    }
+    if (a.media() != null) {
+        System.out.println(a.media().imageUrl());
+    }
+    if (a.ai() != null) {
+        System.out.println(a.ai().summary() + " " + a.ai().tag());
+        if (a.ai().sentiment() != null) {
+            System.out.println(a.ai().sentiment().label());
+        }
+    }
 }
 ```
 
@@ -154,53 +167,54 @@ of the data (`"ONLY AVAILABLE IN PAID PLANS"`). Decoding tolerates it — a list
 field holds the single notice, and a withheld sentiment carries it in
 `label()` — and `ArticleV2.isPlanNotice(value)` tells it apart from real data.
 
+If the results cannot be decoded at all, `articlesV2()` throws a
+`NewsdataException` carrying the decoding error rather than returning an empty
+list (`articles()` does the same for v1).
+
 ### v1
 
 | Method | Endpoint | Notes |
 |--------|----------|-------|
-| `client.latest(params)` | `/1/latest` | Real-time news |
+| `client.latest(params)` | `/1/latest` | Latest news |
 | `client.archive(params)` | `/1/archive` | Historical news |
 | `client.sources(params)` | `/1/sources` | Available sources (single page) |
 | `client.crypto(params)` | `/1/crypto` | Cryptocurrency news |
 | `client.market(params)` | `/1/market` | Market / financial news |
-| `client.count(params)` | `/1/count` | Aggregate counts (requires `from_date`, `to_date`) |
-| `client.cryptoCount(params)` | `/1/crypto/count` | Aggregate crypto counts |
-| `client.marketCount(params)` | `/1/market/count` | Aggregate market counts |
+| `client.count(params)` | `/1/count` | News counts: one total, or one per time interval with `interval` (requires `from_date`, `to_date`) |
+| `client.cryptoCount(params)` | `/1/crypto/count` | Crypto news counts: one total, or one per time interval with `interval` (requires `from_date`, `to_date`) |
+| `client.marketCount(params)` | `/1/market/count` | Market news counts: one total, or one per time interval with `interval` (requires `from_date`, `to_date`) |
 
 The real-time service is v2 only — there are no v1 WebSocket methods.
 
-v1 articles decode with `resp.articles(client.objectMapper())`. On plans
-without the AI add-ons, `ai_tag`, `ai_region` and `ai_org` arrive as the API's
-notice string: the list then holds that single notice
-(`ArticleV2.isPlanNotice(value)` recognises it), and `sentimentStats()` is
-`null`. If the results cannot be decoded at all, `articles()` and
-`articlesV2()` throw a `NewsdataException` carrying the decoding error rather
-than returning an empty list.
-
-`params` is a `Map<String, Object>`. Use the bundled [`Params`](src/main/java/io/newsdata/api/Params.java) helper for fluent construction — `null` values are dropped automatically so you can chain optional fields without `if`-guards. Values may be `String`, `Number`, `Boolean`, or `Collection<String>` (sent comma-joined). Parameter names are case-insensitive — `qInTitle` and `qintitle` are equivalent.
+v1 articles decode with `resp.articles(client.objectMapper())` into `Article`;
+its Javadoc covers the v1 field layout and how plan notices arrive.
 
 ## Pagination
 
-Two helpers — both work for every endpoint except `sources`:
+Two helpers, for the news and count endpoints only
+(`Constants.PAGEABLE_ENDPOINTS`). Any other `Endpoint` — `SOURCES`,
+`SOURCES_V2` or a `WEBSOCKET_*` identifier — throws
+`NewsdataValidationException` before any request, with a message such as
+`scrollAll is not supported for the sources_v2 endpoint`:
 
 ```java
-// 1) scrollAll: follow nextPage and return one merged response.
+// 1) scrollAll: follow next_page and return one merged response.
 NewsdataResponse all = client.scrollAll(
-        Endpoint.LATEST,
+        Endpoint.NEWS_V2,
         Params.of().with("q", "news"),
-        200); // maxResults; 0 = no cap
+        200); // maxResults; 0 = no cap, negative is rejected
 
 // 2) paginate: lazy Stream<NewsdataResponse>, one page at a time.
 //    Composes with .limit, .takeWhile, .filter, etc.
-client.paginate(Endpoint.LATEST, Params.of().with("q", "news"))
+client.paginate(Endpoint.NEWS_V2, Params.of().with("q", "news"))
         .limit(5)
-        .forEach(page -> process(page.articles(client.objectMapper())));
+        .forEach(page -> process(page.articlesV2(client.objectMapper())));
 ```
 
 ## Raw query
 
 ```java
-client.latest(Params.of().with("rawQuery", "q=bitcoin&country=us&language=en"));
+client.newsV2(Params.of().with("rawQuery", "q=bitcoin&country=us&language=en"));
 ```
 
 `rawQuery` is mutually exclusive with every other parameter and is parsed and validated against the endpoint's allowed keys before the request leaves; for the v1 count endpoints it must also carry `from_date` and `to_date`. It works with `scrollAll`, `paginate` and `websocketRegister` too: parameters are validated once, and the page cursor (or `news_type`) is added afterwards.
@@ -210,12 +224,12 @@ client.latest(Params.of().with("rawQuery", "q=bitcoin&country=us&language=en"));
 A `NewsdataValidationException` is thrown — before any HTTP request — when:
 
 - a parameter is not accepted by that endpoint;
-- mutually-exclusive parameters are set together — version 1: `q`/`qInTitle`/`qInMeta`, `country`/`excludecountry`, `category`/`excludecategory`, `language`/`excludelanguage`, `domain`/`domainurl`/`excludedomain`/`excludedomainurl`; version 2: `q`/`q_in_title`/`q_in_meta`, `country`/`exclude_country`, `category`/`exclude_category`, `language`/`exclude_language`, `source_url`/`exclude_source_url`;
+- mutually-exclusive parameters are set together — `q`/`q_in_title`/`q_in_meta`, `country`/`exclude_country`, `category`/`exclude_category`, `language`/`exclude_language`, `source_url`/`exclude_source_url` (the v1 names are grouped the same way, with `domain`/`domainurl`/`excludedomain`/`excludedomainurl` as one group);
 - `size` is outside 1–50;
-- `sentiment_score` is set without `sentiment`;
-- a count endpoint is missing `from_date` or `to_date`.
+- `sentiment_score` is set without `sentiment`, or is not a finite number (`NaN` and infinity are rejected);
+- a v1 count method (`count`, `cryptoCount`, `marketCount`) is missing `from_date` or `to_date`; on the v2 count methods both are optional.
 
-Booleans for `full_content`, `image`, `video`, `removeduplicate`, and the version 2 `content` and `remove_duplicate` are coerced to `"1"`/`"0"`.
+Booleans for `content`, `image`, `video` and `remove_duplicate` (v1: `full_content`, `removeduplicate`) are coerced to `"1"`/`"0"`.
 
 ## Real-time news (WebSocket)
 
@@ -253,7 +267,9 @@ use the v2 layout, so decode them with `articlesV2(…)`. The handler returns
 try (NewsDataApiWebSocket ws = new NewsDataApiWebSocket(client)) {
     ws.stream(registrationId, response -> {
         for (ArticleV2 a : response.articlesV2(client.objectMapper())) {
-            System.out.println(a.title() + " - " + a.url() + " (" + a.source().name() + ")");
+            String source = a.source() != null && a.source().name() != null
+                    ? a.source().name() : "unknown source";
+            System.out.println(a.title() + " - " + a.url() + " (" + source + ")");
         }
         return true;
     });
@@ -293,7 +309,7 @@ treated as dead and reconnected.
 Catch it like any other client error:
 
 ```java
-try {
+try (NewsDataApiWebSocket ws = new NewsDataApiWebSocket(client)) {
     ws.stream(registrationId, response -> true);
 } catch (NewsdataWebSocketAuthException e) {
     System.err.println("rejected (" + e.errorCode() + "): " + e.getMessage());
@@ -306,7 +322,8 @@ All connection options go through the builder:
 
 ```java
 NewsDataApiWebSocket ws = NewsDataApiWebSocket.builder(client)
-        .baseUrl("wss://ws.newsdata.io/ws/event")   // staging / self-hosted / proxied
+        // Production default; change it only for a staging or self-hosted server.
+        .baseUrl("wss://ws.newsdata.io/ws/event")
         .reconnect(true)                            // default true
         .reconnectDelay(Duration.ofSeconds(1))      // first delay; doubles each retry
         .reconnectDelayMax(Duration.ofSeconds(30))  // cap on the delay
@@ -325,7 +342,7 @@ All SDK exceptions extend `RuntimeException`, so they don't pollute method signa
 import io.newsdata.api.exception.*;
 
 try {
-    client.latest(Params.of().with("q", "news"));
+    client.newsV2(Params.of().with("q", "news"));
 } catch (NewsdataValidationException e) {
     // bad parameter — e.param()
 } catch (NewsdataAuthException e) {
@@ -376,7 +393,7 @@ NewsDataApiClient client = NewsDataApiClient.builder()
         .build();
 ```
 
-`baseUrl` is the API root **without** a version segment; the default is `https://newsdata.io/api/` and the client adds `1/…` or `2/…` itself. Before 0.3.0 it included the version (`https://newsdata.io/api/1/`), so drop the trailing `1/` if you override it.
+`baseUrl` is the API root **without** a version segment; the default is `https://newsdata.io/api/` and the client adds `2/…` or `1/…` itself. Before 0.3.0 it included the version (`https://newsdata.io/api/1/`), so drop the trailing `1/` if you override it.
 
 Retries cover network errors, HTTP 429, and 5xx. A 429 waits for its `Retry-After` (integer seconds or HTTP-date) plus one second; without the header, backoff is exponential. When `Retry-After` is longer than `retryBackoffMax`, the call throws `NewsdataRateLimitException` at once with `retryAfter()` set, leaving the wait to you. Auth (401/403) and other 4xx errors are never retried. The API key is redacted from URLs passed to the logger and from error messages; a `baseUrl` that is not a valid absolute URL is rejected by `build()`.
 
@@ -389,26 +406,26 @@ A 429 that waiting cannot fix is never retried: `NewsdataApiLimitExceededExcepti
 ## Development
 
 ```bash
-mvn -B verify       # compile + run the unit suite (33 tests, no API key needed)
+mvn -B verify       # compile + run the unit suite (no API key needed)
 mvn -B test         # tests only
 ```
 
-The test suite uses Java's built-in `com.sun.net.httpserver.HttpServer` as a local mock — no WireMock, no network, no external test dep.
+The suite covers parameter validation, retries and quota errors, pagination, the v1 and v2 endpoints, article decoding and the WebSocket client. It uses Java's built-in `com.sun.net.httpserver.HttpServer` as a local mock — no WireMock, no network, no external test dep.
 
 ## Releasing to Maven Central
 
 Releases are automated via `.github/workflows/publish.yml` — push a `v`-prefixed tag whose number matches `pom.xml`'s `<version>` and the workflow signs, uploads, and publishes.
 
 ```bash
-# bump <version> in pom.xml first
-git commit -am "Bump to 0.0.2"
-git tag -a v0.0.2 -m "v0.0.2"
-git push origin main v0.0.2          # tag push fires publish.yml
+# bump <version> in pom.xml to X.Y.Z first
+git commit -am "Bump to X.Y.Z"
+git tag -a vX.Y.Z -m "vX.Y.Z"
+git push origin main vX.Y.Z          # tag push fires publish.yml
 ```
 
 ### One-time setup before the first release
 
-Maven Central is the heaviest of the registries to wire up — it predates OIDC trusted publishing and requires GPG-signed artifacts. The good news: you do this once.
+Wiring up Maven Central takes some one-time work: it predates OIDC trusted publishing and requires GPG-signed artifacts. The good news: you do this once.
 
 #### 1. Register the `io.newsdata` namespace
 
@@ -444,7 +461,7 @@ Then delete `private.key` from your machine.
 
 #### 5. First publish
 
-Push a tag (`git push origin v0.0.2`). The workflow:
+Push a tag (`git push origin vX.Y.Z`, where `X.Y.Z` is `pom.xml`'s `<version>`). The workflow:
 
 1. Verifies the tag matches `<version>` in `pom.xml`.
 2. Runs `mvn verify` (all tests).
@@ -455,7 +472,7 @@ Artifacts appear on Maven Central indexes within ~10–30 minutes after a succes
 
 ### Why no OIDC trusted publishing (yet)?
 
-Unlike npm, PyPI, and pub.dev, the Sonatype Central Portal doesn't yet support tokenless GitHub Actions publishing via OIDC — it's on their roadmap. Until then, the user-token + GPG-signing flow above is the supported path.
+The Sonatype Central Portal documents only user-token authentication for publishing; it offers no tokenless GitHub Actions publishing via OIDC. Until it does, the user-token + GPG-signing flow above is the supported path.
 
 ## Related libraries
 

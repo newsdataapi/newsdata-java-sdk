@@ -1,14 +1,17 @@
 package io.newsdata.api;
 
 /**
- * Endpoint identifiers used by {@link NewsDataApiClient} pagination helpers.
+ * Endpoint identifiers for the {@link NewsDataApiClient} pagination helpers.
+ * {@code scrollAll} and {@code paginate} accept the news and count
+ * endpoints only; {@link #SOURCES}, {@link #SOURCES_V2} and the
+ * {@code WEBSOCKET_*} identifiers are rejected before any request.
  *
- * <p>The string returned by {@link #path()} is the key used internally for
+ * <p>The string returned by {@link #key()} is the key used internally for
  * filter lookup and request validation; the URL path comes from
  * {@link Constants#ENDPOINT_PATHS}.
  */
 public enum Endpoint {
-    /** {@code /1/latest} — real-time news. */
+    /** {@code /1/latest} — latest news. */
     LATEST("latest"),
     /** {@code /1/archive} — historical news. */
     ARCHIVE("archive"),
@@ -18,11 +21,20 @@ public enum Endpoint {
     SOURCES("sources"),
     /** {@code /1/market} — market / financial news. */
     MARKET("market"),
-    /** {@code /1/count} — aggregate counts (requires {@code from_date}/{@code to_date}). */
+    /**
+     * {@code /1/count} — news counts: one total, or per time interval with
+     * {@code interval} (requires {@code from_date}/{@code to_date}).
+     */
     COUNT("count"),
-    /** {@code /1/crypto/count} — aggregate crypto counts. */
+    /**
+     * {@code /1/crypto/count} — crypto news counts: one total, or per time
+     * interval with {@code interval} (requires {@code from_date}/{@code to_date}).
+     */
     CRYPTO_COUNT("crypto_count"),
-    /** {@code /1/market/count} — aggregate market counts. */
+    /**
+     * {@code /1/market/count} — market news counts: one total, or per time
+     * interval with {@code interval} (requires {@code from_date}/{@code to_date}).
+     */
     MARKET_COUNT("market_count"),
 
     /** {@code /2/news} — latest news, or historical with dates. */
@@ -33,11 +45,11 @@ public enum Endpoint {
     CRYPTO_V2("crypto_v2"),
     /** {@code /2/sources} — available news sources (single page). */
     SOURCES_V2("sources_v2"),
-    /** {@code /2/count/news} — aggregate news counts. */
+    /** {@code /2/count/news} — news counts per time interval. */
     COUNT_NEWS_V2("count_news_v2"),
-    /** {@code /2/count/market} — aggregate market counts. */
+    /** {@code /2/count/market} — market news counts per time interval. */
     COUNT_MARKET_V2("count_market_v2"),
-    /** {@code /2/count/crypto} — aggregate crypto counts. */
+    /** {@code /2/count/crypto} — crypto news counts per time interval. */
     COUNT_CRYPTO_V2("count_crypto_v2"),
 
     /** {@code /2/websocket/register} — register a real-time query. */

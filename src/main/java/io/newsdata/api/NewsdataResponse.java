@@ -18,14 +18,19 @@ import io.newsdata.api.exception.NewsdataException;
  * <p>{@code results} is held as a raw {@link JsonNode} because its shape
  * varies by endpoint:
  * <ul>
- *   <li>news endpoints (latest, archive, crypto, market) return an array of articles;
- *   <li>the count endpoints return one aggregate object when called without an
- *       {@code interval}, and an array of per-interval counts with one.
+ *   <li>the news endpoints ({@code newsV2}, {@code marketV2}, {@code cryptoV2},
+ *       and the v1 {@code latest}, {@code archive}, {@code crypto},
+ *       {@code market}) return an array of articles;
+ *   <li>the v2 count endpoints return an array of per-interval counts, each
+ *       with {@code date_time} and {@code count}, and the overall count in
+ *       {@link #totalResults()};
+ *   <li>the v1 count endpoints return one aggregate object when called without
+ *       an {@code interval}, and an array of per-interval counts with one.
  * </ul>
- * Use {@link #articles(ObjectMapper)} / {@link #articlesV2(ObjectMapper)} /
+ * Use {@link #articlesV2(ObjectMapper)} / {@link #articles(ObjectMapper)} /
  * {@link #aggregate(ObjectMapper)} to decode it into a typed shape.
- * {@code articles} decodes the v1 article layout, {@code articlesV2} the v2
- * one; the real-time stream carries v2 articles.
+ * {@code articlesV2} decodes the v2 article layout, which the real-time
+ * stream also carries; {@code articles} decodes the v1 one.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public final class NewsdataResponse {
@@ -50,7 +55,7 @@ public final class NewsdataResponse {
     /** Total result count claimed by the API. */
     public int totalResults() { return totalResults; }
 
-    /** Raw {@code results} JSON. Use {@link #articles} or {@link #aggregate}. */
+    /** Raw {@code results} JSON. Use {@link #articlesV2}, {@link #articles} or {@link #aggregate}. */
     public JsonNode results() { return results; }
 
     /** Cursor for the next page, or {@code null} when none. */
@@ -64,8 +69,10 @@ public final class NewsdataResponse {
 
     /**
      * Decode {@code results} as a list of articles. Returns an empty list
-     * when {@code results} is empty or not an array (e.g. a count endpoint's
-     * aggregate page).
+     * when {@code results} is empty or not an array (e.g. a v1 count called
+     * without an {@code interval}). A count response's per-interval list is
+     * not articles: read it through {@link #results()}; decoding it as
+     * articles yields one empty article per interval.
      *
      * @throws NewsdataException when the articles cannot be decoded; the
      *         decoding error is the cause
@@ -82,8 +89,10 @@ public final class NewsdataResponse {
     /**
      * Decode {@code results} as a list of v2 articles — the layout of the v2
      * endpoints and of the real-time stream. Returns an empty list when
-     * {@code results} is empty or not an array (e.g. a count endpoint's
-     * aggregate page).
+     * {@code results} is empty or not an array (e.g. a v1 count called
+     * without an {@code interval}). A count response's per-interval list is
+     * not articles: read it through {@link #results()}; decoding it as
+     * articles yields one empty article per interval.
      *
      * <p>Use {@link #articles(ObjectMapper)} instead for the v1 endpoints,
      * whose articles spell the same data differently ({@code link},
@@ -104,9 +113,10 @@ public final class NewsdataResponse {
     }
 
     /**
-     * Decode {@code results} as a map (the shape count endpoints return on
-     * the final page). Returns {@code null} when {@code results} is not an
-     * object.
+     * Decode {@code results} as a map — the shape the v1 count endpoints
+     * return without an {@code interval}. Returns {@code null} when
+     * {@code results} is not an object, as on every v2 count response; read
+     * those through {@link #totalResults()} and {@link #results()}.
      */
     @SuppressWarnings("unchecked")
     public Map<String, Object> aggregate(ObjectMapper mapper) {

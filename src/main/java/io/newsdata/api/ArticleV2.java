@@ -24,8 +24,9 @@ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
  * {@code exclude_field} accepts and the same names the NewsData documentation
  * uses, so one vocabulary covers parameters, results and docs.
  *
- * <p>A field your plan does not include holds the API's notice string instead
- * of data; see {@link #isPlanNotice(String)}.
+ * <p>A field the API did not send is {@code null}, except a list field, which
+ * is empty. A field your plan does not include holds the API's notice string
+ * instead of data; see {@link #isPlanNotice(String)}.
  *
  * @param id              the article's stable identifier (v1: {@code article_id})
  * @param title           headline
@@ -44,9 +45,12 @@ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
  * @param coin            cryptocurrencies mentioned (crypto endpoints)
  * @param ticker          stock tickers mentioned (v1: {@code symbol})
  * @param marketId        market identifiers (market endpoints)
- * @param source          the publisher the article came from
- * @param media           image and video addresses
- * @param ai              the platform's AI enrichment
+ * @param source          the publisher the article came from, or {@code null}
+ *                        when the API did not send it
+ * @param media           image and video addresses, or {@code null} when the
+ *                        API did not send them
+ * @param ai              the platform's AI enrichment, or {@code null} when the
+ *                        API did not send it
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record ArticleV2(

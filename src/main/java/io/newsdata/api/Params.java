@@ -13,7 +13,7 @@ import java.util.Map;
  * anywhere a {@code Map<String, Object>} is expected.
  *
  * <pre>{@code
- * client.latest(Params.of()
+ * client.newsV2(Params.of()
  *     .with("q", "bitcoin")
  *     .with("country", List.of("us", "gb"))
  *     .with("language", List.of("en")));

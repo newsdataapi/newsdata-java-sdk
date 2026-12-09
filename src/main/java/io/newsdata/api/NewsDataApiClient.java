@@ -41,9 +41,11 @@ import io.newsdata.api.exception.NewsdataValidationException;
  * Synchronous HTTP client for the Newsdata.io REST API.
  *
  * <p>Construct via {@link #builder()}. Methods are safe for concurrent use
- * by multiple threads. All endpoint methods accept a
- * {@code Map<String, Object>} (use {@link Params} for fluent construction)
- * and return a {@link NewsdataResponse}; failures throw subclasses of
+ * by multiple threads. The endpoint methods take a
+ * {@code Map<String, Object>} of filters (use {@link Params} for fluent
+ * construction), except {@link #websocketFetch()}, which takes none, and
+ * {@link #websocketDelete(String)}, which takes a registration id. They
+ * return a {@link NewsdataResponse}; failures throw subclasses of
  * {@link NewsdataException}.
  *
  * <pre>{@code
@@ -51,12 +53,12 @@ import io.newsdata.api.exception.NewsdataValidationException;
  *     .apiKey(System.getenv("NEWSDATA_API_KEY"))
  *     .build();
  *
- * NewsdataResponse resp = client.latest(Params.of()
+ * NewsdataResponse resp = client.newsV2(Params.of()
  *     .with("q", "bitcoin")
  *     .with("country", List.of("us", "gb"))
  *     .with("language", List.of("en")));
  *
- * for (Article a : resp.articles(client.objectMapper())) {
+ * for (ArticleV2 a : resp.articlesV2(client.objectMapper())) {
  *     System.out.println(a.title());
  * }
  * }</pre>
@@ -101,7 +103,7 @@ public final class NewsDataApiClient {
 
     // ---- endpoint methods ------------------------------------------------
 
-    /** Real-time news. GET /1/latest. */
+    /** Latest news. GET /1/latest. */
     public NewsdataResponse latest(Map<String, Object> params) {
         return request(Endpoint.LATEST.key(), params);
     }
@@ -126,17 +128,26 @@ public final class NewsDataApiClient {
         return request(Endpoint.MARKET.key(), params);
     }
 
-    /** Aggregate news counts. Requires {@code from_date} and {@code to_date}. GET /1/count. */
+    /**
+     * News counts: one total, or one per time interval when {@code interval}
+     * is set. Requires {@code from_date} and {@code to_date}. GET /1/count.
+     */
     public NewsdataResponse count(Map<String, Object> params) {
         return request(Endpoint.COUNT.key(), params);
     }
 
-    /** Aggregate crypto counts. Requires {@code from_date} and {@code to_date}. */
+    /**
+     * Crypto news counts: one total, or one per time interval when
+     * {@code interval} is set. Requires {@code from_date} and {@code to_date}.
+     */
     public NewsdataResponse cryptoCount(Map<String, Object> params) {
         return request(Endpoint.CRYPTO_COUNT.key(), params);
     }
 
-    /** Aggregate market counts. Requires {@code from_date} and {@code to_date}. */
+    /**
+     * Market news counts: one total, or one per time interval when
+     * {@code interval} is set. Requires {@code from_date} and {@code to_date}.
+     */
     public NewsdataResponse marketCount(Map<String, Object> params) {
         return request(Endpoint.MARKET_COUNT.key(), params);
     }
@@ -196,7 +207,7 @@ public final class NewsDataApiClient {
     }
 
     /**
-     * Aggregate news counts. {@code GET /2/count/news}
+     * News counts per time interval. {@code GET /2/count/news}
      *
      * @param params endpoint filters
      * @return the decoded response
@@ -206,7 +217,7 @@ public final class NewsDataApiClient {
     }
 
     /**
-     * Aggregate market counts. {@code GET /2/count/market}
+     * Market news counts per time interval. {@code GET /2/count/market}
      *
      * @param params endpoint filters
      * @return the decoded response
@@ -216,7 +227,7 @@ public final class NewsDataApiClient {
     }
 
     /**
-     * Aggregate crypto counts. {@code GET /2/count/crypto}
+     * Crypto news counts per time interval. {@code GET /2/count/crypto}
      *
      * @param params endpoint filters
      * @return the decoded response
@@ -285,13 +296,21 @@ public final class NewsDataApiClient {
     // ---- pagination ------------------------------------------------------
 
     /**
-     * Follow {@code nextPage} cursors and return one merged response, capped
-     * at {@code maxResults} articles (0 = no cap, follow to exhaustion).
+     * Follow the {@code next_page} cursors (v1: {@code nextPage}) and return
+     * one merged response, capped at {@code maxResults} results (0 = no cap,
+     * follow to exhaustion; a negative value throws
+     * {@link NewsdataValidationException} before a request is sent).
+     *
+     * <p>Only the news and count endpoints page
+     * ({@link Constants#PAGEABLE_ENDPOINTS}); any other endpoint throws
+     * {@link NewsdataValidationException} before a request is sent.
      */
     public NewsdataResponse scrollAll(Endpoint endpoint, Map<String, Object> params, int maxResults) {
-        if (endpoint == Endpoint.SOURCES) {
+        requirePageable("scrollAll", endpoint);
+        if (maxResults < 0) {
             throw new NewsdataValidationException(
-                    "scrollAll is not supported for the sources endpoint");
+                    "maxResults must be 0 (no cap) or positive (got " + maxResults + ")",
+                    "maxResults");
         }
         // Validated once: later pages only add the cursor (a rawQuery must stay
         // the only caller parameter, so it cannot be validated again with it).
@@ -328,12 +347,13 @@ public final class NewsDataApiClient {
     /**
      * Lazy {@link Stream} that yields one {@link NewsdataResponse} per page.
      * Composes with {@code .limit(n)}, {@code .takeWhile(...)}, etc.
+     *
+     * <p>Only the news and count endpoints page
+     * ({@link Constants#PAGEABLE_ENDPOINTS}); any other endpoint throws
+     * {@link NewsdataValidationException} before a request is sent.
      */
     public Stream<NewsdataResponse> paginate(Endpoint endpoint, Map<String, Object> params) {
-        if (endpoint == Endpoint.SOURCES) {
-            throw new NewsdataValidationException(
-                    "paginate is not supported for the sources endpoint");
-        }
+        requirePageable("paginate", endpoint);
         // Validated once, before the first page; later pages only add the cursor.
         Map<String, String> validated = Validator.validateAndEncode(endpoint.key(), params);
         Iterator<NewsdataResponse> it = new Iterator<>() {
@@ -371,7 +391,8 @@ public final class NewsDataApiClient {
                 fetched = true;
                 NewsdataResponse resp = send(endpoint.key(), req);
                 next = resp;
-                // Count endpoints return an object on the final page.
+                // A v1 count called without an interval answers with one
+                // object; stop after it.
                 JsonNode results = resp.results();
                 if (results != null && results.isObject()) {
                     done = true;
@@ -391,6 +412,14 @@ public final class NewsDataApiClient {
     }
 
     // ---- internals -------------------------------------------------------
+
+    /** Reject an endpoint the paging helpers do not support, before any request. */
+    private static void requirePageable(String helper, Endpoint endpoint) {
+        if (!Constants.PAGEABLE_ENDPOINTS.contains(endpoint.key())) {
+            throw new NewsdataValidationException(
+                    helper + " is not supported for the " + endpoint.key() + " endpoint");
+        }
+    }
 
     /** Validate {@code params} and send the request. Visible for tests. */
     NewsdataResponse request(String endpoint, Map<String, Object> params) {

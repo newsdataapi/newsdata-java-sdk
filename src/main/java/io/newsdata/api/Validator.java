@@ -1,5 +1,6 @@
 package io.newsdata.api;
 
+import java.math.BigInteger;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -9,6 +10,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import io.newsdata.api.exception.NewsdataValidationException;
 
@@ -21,7 +23,7 @@ import io.newsdata.api.exception.NewsdataValidationException;
  *   <li>{@code null} values are dropped;
  *   <li>{@link Collection}s are comma-joined; booleans become {@code "1"}/{@code "0"};
  *   <li>{@code size} must be an integer within the configured bounds;
- *   <li>{@code sentiment_score} must be numeric and requires {@code sentiment};
+ *   <li>{@code sentiment_score} must be a finite number and requires {@code sentiment};
  *   <li>mutually-exclusive groups are rejected;
  *   <li>unknown parameters for the endpoint are rejected;
  *   <li>{@code rawQuery}, when present, must be the only parameter and is
@@ -107,8 +109,8 @@ final class Validator {
     }
 
     /**
-     * Count endpoints require an explicit date range, whether the dates are
-     * passed as parameters or inside rawQuery.
+     * The v1 count endpoints require an explicit date range, whether the
+     * dates are passed as parameters or inside rawQuery.
      */
     private static void requireDateRange(String endpoint, Map<String, ?> values) {
         if (!Constants.REQUIRES_DATE_RANGE.contains(endpoint)) return;
@@ -144,40 +146,61 @@ final class Validator {
     }
 
     private static String coerceInt(String name, Object value) {
-        int n;
+        // BigInteger, so a Long or a numeric String of any length reaches the
+        // size bounds check.
+        BigInteger n;
         if (value instanceof Integer i) {
-            n = i;
+            n = BigInteger.valueOf(i);
         } else if (value instanceof Long l) {
-            n = Math.toIntExact(l);
+            n = BigInteger.valueOf(l);
         } else if (value instanceof String s) {
             try {
-                n = Integer.parseInt(s);
+                n = new BigInteger(s);
             } catch (NumberFormatException e) {
                 throw new NewsdataValidationException(name + " must be an integer", name);
             }
         } else {
             throw new NewsdataValidationException(name + " must be an integer", name);
         }
-        if ("size".equals(name) && (n < Constants.SIZE_MIN || n > Constants.SIZE_MAX)) {
+        if ("size".equals(name)
+                && (n.compareTo(BigInteger.valueOf(Constants.SIZE_MIN)) < 0
+                        || n.compareTo(BigInteger.valueOf(Constants.SIZE_MAX)) > 0)) {
             throw new NewsdataValidationException(
                     "size must be between " + Constants.SIZE_MIN + " and " + Constants.SIZE_MAX
                             + " (got " + n + ")",
                     "size");
         }
-        return Integer.toString(n);
+        return n.toString();
     }
 
     private static String coerceFloat(String name, Object value) {
-        if (value instanceof Number n) return n.toString();
+        if (value instanceof Number n) {
+            if (!Double.isFinite(n.doubleValue())) throw notFinite(name);
+            return n.toString();
+        }
         if (value instanceof String s) {
-            try {
-                Double.parseDouble(s);
-                return s;
-            } catch (NumberFormatException ignored) {
-                // fall through
+            // Only a plain decimal is sent: parseDouble would also take hex
+            // ("0x1p0"), type suffixes ("1.5f") and surrounding blanks.
+            var text = s.trim();
+            if (NON_FINITE.matcher(text).matches()) throw notFinite(name);
+            if (!DECIMAL.matcher(text).matches()) {
+                throw new NewsdataValidationException(name + " must be a number", name);
             }
+            if (!Double.isFinite(Double.parseDouble(text))) throw notFinite(name);
+            return text;
         }
         throw new NewsdataValidationException(name + " must be a number", name);
+    }
+
+    /** A plain decimal number, optionally with an exponent. */
+    private static final Pattern DECIMAL =
+            Pattern.compile("[+-]?(\\d+(\\.\\d*)?|\\.\\d+)([eE][+-]?\\d+)?");
+
+    /** The spellings parseDouble reads as NaN or an infinity. */
+    private static final Pattern NON_FINITE = Pattern.compile("[+-]?(NaN|Infinity)");
+
+    private static NewsdataValidationException notFinite(String name) {
+        return new NewsdataValidationException(name + " must be a finite number", name);
     }
 
     private static String coerceString(String name, Object value) {
@@ -189,7 +212,7 @@ final class Validator {
                 if (item instanceof String s) parts.add(s);
                 else if (item instanceof Number n) parts.add(n.toString());
                 else throw new NewsdataValidationException(
-                            "all items in " + name + " must be strings",
+                            "all items in " + name + " must be strings or numbers",
                             name);
             }
             return String.join(",", parts);
@@ -205,7 +228,7 @@ final class Validator {
             return String.join(",", parts);
         }
         throw new NewsdataValidationException(
-                name + " must be a String or Collection<String>",
+                name + " must be a String, a Number, a Collection or an array",
                 name);
     }
 

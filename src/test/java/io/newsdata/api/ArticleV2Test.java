@@ -231,7 +231,7 @@ class ArticleV2Test {
     }
 
     @Test
-    @DisplayName("articlesV2 on a count endpoint's aggregate page is empty")
+    @DisplayName("articlesV2 on a v1 count called without an interval is empty")
     void envelopeArticlesV2OnAnAggregateIsEmpty() throws Exception {
         NewsdataResponse response = new NewsdataResponse(
                 "success", 0, MAPPER.readTree("{\"2026-10-22\":5}"), null, null);

@@ -44,7 +44,8 @@ import io.newsdata.api.exception.NewsdataWebSocketException;
  *     // Streamed articles use the v2 layout.
  *     ws.stream(id, response -> {
  *         for (ArticleV2 a : response.articlesV2(client.objectMapper())) {
- *             System.out.println(a.title() + " - " + a.url() + " (" + a.source().name() + ")");
+ *             String source = a.source() != null ? a.source().name() : "unknown source";
+ *             System.out.println(a.title() + " - " + a.url() + " (" + source + ")");
  *         }
  *         return true;   // keep streaming; return false to stop
  *     });

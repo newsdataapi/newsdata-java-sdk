@@ -16,7 +16,7 @@ import java.util.Set;
  *
  * <p>Parameter names are stored lowercase here; user-supplied keys are
  * lowercased before validation (the API is case-insensitive, so
- * {@code qInTitle} and {@code qintitle} are equivalent).
+ * {@code Q_IN_TITLE} and {@code q_in_title} are equivalent).
  */
 public final class Constants {
     private Constants() {}
@@ -151,6 +151,17 @@ public final class Constants {
         NewsdataRateLimitException create(String message, int statusCode, String responseBody,
                 int retryAfter);
     }
+
+    /**
+     * Endpoints {@code scrollAll} and {@code paginate} accept: the news and
+     * count endpoints. The sources and real-time management endpoints are
+     * rejected before any request is sent.
+     */
+    public static final Set<String> PAGEABLE_ENDPOINTS = Set.of(
+            "latest", "archive", "crypto", "market",
+            "count", "crypto_count", "market_count",
+            "news_v2", "market_v2", "crypto_v2",
+            "count_news_v2", "count_market_v2", "count_crypto_v2");
 
     /** Endpoints that require both {@code from_date} and {@code to_date}. */
     public static final Set<String> REQUIRES_DATE_RANGE =

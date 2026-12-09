@@ -18,7 +18,8 @@ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
  * string instead of data — see {@link ArticleV2#isPlanNotice(String)}.
  *
  * @param summary      a one-or-two-sentence summary of the article
- * @param sentiment    sentiment label and per-class confidence
+ * @param sentiment    sentiment label and per-class confidence, or
+ *                     {@code null} when the API did not send it
  * @param tag          topic tags, e.g. {@code ["banking and finance"]}
  * @param region       places the article relates to, each a comma-separated
  *                     path from the narrowest to the widest

@@ -4,6 +4,8 @@ import java.time.Duration;
 import java.util.List;
 import java.util.stream.Stream;
 
+import com.fasterxml.jackson.databind.JsonNode;
+
 import io.newsdata.api.exception.NewsdataAuthException;
 import io.newsdata.api.exception.NewsdataException;
 import io.newsdata.api.exception.NewsdataRateLimitException;
@@ -18,18 +20,18 @@ final class ExampleUsage {
 
     private ExampleUsage() {}
 
-    static void simpleLatest() {
+    static void simpleNews() {
         NewsDataApiClient client = NewsDataApiClient.builder()
                 .apiKey(System.getenv("NEWSDATA_API_KEY"))
                 .build();
 
-        NewsdataResponse resp = client.latest(Params.of()
+        NewsdataResponse resp = client.newsV2(Params.of()
                 .with("q", "bitcoin")
                 .with("country", List.of("us", "gb"))
                 .with("language", List.of("en")));
 
-        for (Article article : resp.articles(client.objectMapper())) {
-            System.out.println(article.title() + " - " + article.link());
+        for (ArticleV2 article : resp.articlesV2(client.objectMapper())) {
+            System.out.println(article.title() + " - " + article.url());
         }
     }
 
@@ -41,7 +43,7 @@ final class ExampleUsage {
                 .retryBackoff(Duration.ofSeconds(2))
                 .build();
         try {
-            client.latest(Params.of().with("q", "news"));
+            client.newsV2(Params.of().with("q", "news"));
         } catch (NewsdataValidationException e) {
             System.out.println("Invalid param " + e.param() + ": " + e.getMessage());
         } catch (NewsdataAuthException e) {
@@ -60,16 +62,16 @@ final class ExampleUsage {
 
         // Merged scroll, capped at 200 articles.
         NewsdataResponse merged = client.scrollAll(
-                Endpoint.LATEST,
+                Endpoint.NEWS_V2,
                 Params.of().with("q", "news"),
                 200);
 
         // Lazy Stream, one page at a time. Composes with .limit / .takeWhile.
         try (Stream<NewsdataResponse> stream = client.paginate(
-                Endpoint.LATEST, Params.of().with("q", "news"))) {
+                Endpoint.NEWS_V2, Params.of().with("q", "news"))) {
             stream.limit(5)
                   .forEach(page -> System.out.println(
-                          page.articles(client.objectMapper()).size() + " articles"));
+                          page.articlesV2(client.objectMapper()).size() + " articles"));
         }
     }
 
@@ -78,14 +80,19 @@ final class ExampleUsage {
                 .apiKey(System.getenv("NEWSDATA_API_KEY"))
                 .build();
 
-        // Without an interval the count is one aggregate object; with one
-        // ("day", "hour", ...) results is a list of per-interval counts and
-        // aggregate() returns null.
-        NewsdataResponse resp = client.count(Params.of()
+        // from_date / to_date are optional on the v2 count endpoints.
+        NewsdataResponse resp = client.countNewsV2(Params.of()
                 .with("from_date", "2024-01-01")
                 .with("to_date", "2024-01-31")
                 .with("q", "election"));
 
-        System.out.println(resp.aggregate(client.objectMapper()));
+        // totalResults() is the overall count; results() is a list of
+        // per-interval counts (daily unless "interval" says otherwise),
+        // each with "date_time" and "count".
+        System.out.println(resp.totalResults());
+        for (JsonNode bucket : resp.results()) {
+            System.out.println(bucket.path("date_time").asText() + ": "
+                    + bucket.path("count").asLong());
+        }
     }
 }

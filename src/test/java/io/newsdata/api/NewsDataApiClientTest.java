@@ -25,6 +25,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
@@ -175,6 +177,37 @@ class NewsDataApiClientTest {
         var client = defaultBuilder().paginationDelay(Duration.ZERO).build();
         var merged = client.scrollAll(Endpoint.LATEST, Params.of().with("q", "x"), 1);
         assertEquals(1, merged.articles(client.objectMapper()).size());
+    }
+
+    @Test
+    void scrollAllRejectsANegativeMaxResultsWithoutARequest() {
+        AtomicInteger requests = new AtomicInteger();
+        server.createContext("/", exchange -> {
+            requests.incrementAndGet();
+            respond(exchange, 200, "{\"status\":\"success\",\"results\":[]}");
+        });
+        var client = defaultBuilder().paginationDelay(Duration.ZERO).build();
+
+        var ex = assertThrows(NewsdataValidationException.class,
+                () -> client.scrollAll(Endpoint.LATEST, Params.of().with("q", "x"), -1));
+        assertEquals("maxResults must be 0 (no cap) or positive (got -1)", ex.getMessage());
+        assertEquals("maxResults", ex.param());
+        assertEquals(0, requests.get());
+    }
+
+    @Test
+    void scrollAllWithZeroMaxResultsFollowsEveryPage() {
+        String[] pages = {
+                "{\"status\":\"success\",\"nextPage\":\"p2\",\"results\":[{\"article_id\":\"1\"},{\"article_id\":\"2\"}]}",
+                "{\"status\":\"success\",\"nextPage\":\"p3\",\"results\":[{\"article_id\":\"3\"}]}",
+                "{\"status\":\"success\",\"results\":[{\"article_id\":\"4\"}]}"
+        };
+        AtomicInteger calls = new AtomicInteger();
+        handle("latest", exchange -> respond(exchange, 200, pages[calls.getAndIncrement()]));
+        var client = defaultBuilder().paginationDelay(Duration.ZERO).build();
+        var merged = client.scrollAll(Endpoint.LATEST, Params.of().with("q", "x"), 0);
+        assertEquals(4, merged.results().size());
+        assertEquals(3, calls.get());
     }
 
     @Test
@@ -426,6 +459,39 @@ class NewsDataApiClientTest {
         assertEquals("recovered", resp.results().get(0).path("title").asText());
         assertEquals(2, calls.get());
         assertTrue(elapsedMs >= 990, "retried after " + elapsedMs + " ms; Retry-After + 1 s expected");
+    }
+
+    // ---- which endpoints page ----------------------------------------------
+
+    @ParameterizedTest
+    @EnumSource(value = Endpoint.class, names = {
+            "SOURCES", "SOURCES_V2", "WEBSOCKET_REGISTER", "WEBSOCKET_FETCH", "WEBSOCKET_DELETE"})
+    void pagingHelpersRejectEndpointsThatDoNotPageWithoutARequest(Endpoint endpoint) {
+        AtomicInteger requests = new AtomicInteger();
+        server.createContext("/", exchange -> {
+            requests.incrementAndGet();
+            respond(exchange, 200, "{\"status\":\"success\",\"results\":[]}");
+        });
+        var client = defaultBuilder().paginationDelay(Duration.ZERO).build();
+
+        var scroll = assertThrows(NewsdataValidationException.class,
+                () -> client.scrollAll(endpoint, Params.of(), 0));
+        assertEquals("scrollAll is not supported for the " + endpoint.key() + " endpoint",
+                scroll.getMessage());
+        var paginate = assertThrows(NewsdataValidationException.class,
+                () -> client.paginate(endpoint, Params.of()).count());
+        assertEquals("paginate is not supported for the " + endpoint.key() + " endpoint",
+                paginate.getMessage());
+        assertEquals(0, requests.get());
+    }
+
+    @Test
+    void pageableEndpointsAreTheNewsAndCountEndpoints() {
+        assertEquals(java.util.Set.of(
+                "latest", "archive", "crypto", "market", "count", "crypto_count", "market_count",
+                "news_v2", "market_v2", "crypto_v2",
+                "count_news_v2", "count_market_v2", "count_crypto_v2"),
+                Constants.PAGEABLE_ENDPOINTS);
     }
 
     // ---- rawQuery across pages --------------------------------------------

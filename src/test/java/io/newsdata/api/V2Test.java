@@ -3,6 +3,7 @@ package io.newsdata.api;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -13,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -21,6 +23,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
@@ -208,11 +211,11 @@ class V2Test {
             if (calls.incrementAndGet() == 1) {
                 respond(exchange, 200,
                         "{\"status\":\"success\",\"total_results\":2,"
-                                + "\"results\":[{\"article_id\":\"1\"}],\"next_page\":\"p2\"}");
+                                + "\"results\":[{\"id\":\"1\"}],\"next_page\":\"p2\"}");
             } else {
                 respond(exchange, 200,
                         "{\"status\":\"success\",\"total_results\":2,"
-                                + "\"results\":[{\"article_id\":\"2\"}]}");
+                                + "\"results\":[{\"id\":\"2\"}]}");
             }
         });
 
@@ -220,8 +223,90 @@ class V2Test {
                 .paginationDelay(Duration.ZERO).build();
         NewsdataResponse merged = client.scrollAll(Endpoint.NEWS_V2, Map.of("q", "x"), 0);
 
-        assertEquals(2, merged.articles(client.objectMapper()).size());
+        assertEquals(List.of("1", "2"), merged.articlesV2(client.objectMapper()).stream()
+                .map(ArticleV2::id).toList());
         assertEquals(2, calls.get());
+    }
+
+    // ---- v2 count paging (results is always a per-interval array) --------
+
+    private static final String[] COUNT_BUCKETS = {
+            "2026-11-29T15:00:00Z", "2026-11-29T14:00:00Z", "2026-11-29T13:00:00Z",
+            "2026-11-29T12:00:00Z", "2026-11-29T11:00:00Z"};
+
+    private static String bucket(int i) {
+        return "{\"date_time\":\"" + COUNT_BUCKETS[i] + "\",\"count\":" + (16 + i) + "}";
+    }
+
+    /** Serve two v2 count-news pages and record each request's path and query. */
+    private List<String> serveTwoCountPages() {
+        List<String> requests = new CopyOnWriteArrayList<>();
+        handle("2/count/news", exchange -> {
+            requests.add(exchange.getRequestURI().getPath()
+                    + "?" + exchange.getRequestURI().getQuery());
+            if (requests.size() == 1) {
+                respond(exchange, 200,
+                        "{\"status\":\"success\",\"total_results\":4352,\"results\":["
+                                + bucket(0) + "," + bucket(1) + "," + bucket(2)
+                                + "],\"next_page\":\"1795784400000000000\"}");
+            } else {
+                respond(exchange, 200,
+                        "{\"status\":\"success\",\"total_results\":4352,\"results\":["
+                                + bucket(3) + "," + bucket(4) + "],\"next_page\":null}");
+            }
+        });
+        return requests;
+    }
+
+    private static void assertBuckets(JsonNode results, int expected) {
+        assertTrue(results.isArray(), "results should be an array: " + results);
+        assertEquals(expected, results.size());
+        for (int i = 0; i < expected; i++) {
+            assertEquals(COUNT_BUCKETS[i], results.get(i).get("date_time").asText());
+            assertEquals(16 + i, results.get(i).get("count").asInt());
+        }
+    }
+
+    @Test
+    void scrollAllMergesTheV2CountBucketsAcrossPages() {
+        List<String> requests = serveTwoCountPages();
+        NewsDataApiClient client = defaultBuilder().paginationDelay(Duration.ZERO).build();
+
+        NewsdataResponse merged = client.scrollAll(
+                Endpoint.COUNT_NEWS_V2, Map.of("q", "x", "interval", "hour"), 0);
+
+        assertBuckets(merged.results(), 5);
+        assertEquals(4352, merged.totalResults());
+        assertNull(merged.aggregate(client.objectMapper()));
+        assertEquals(2, requests.size());
+        assertTrue(requests.get(1).startsWith("/api/2/count/news?"), requests.get(1));
+        assertTrue(requests.get(1).contains("page=1795784400000000000"), requests.get(1));
+    }
+
+    @Test
+    void scrollAllCapsTheV2CountBuckets() {
+        serveTwoCountPages();
+        NewsDataApiClient client = defaultBuilder().paginationDelay(Duration.ZERO).build();
+
+        NewsdataResponse merged = client.scrollAll(
+                Endpoint.COUNT_NEWS_V2, Map.of("q", "x", "interval", "hour"), 4);
+
+        assertBuckets(merged.results(), 4);
+    }
+
+    @Test
+    void paginateYieldsEachV2CountPage() {
+        serveTwoCountPages();
+        NewsDataApiClient client = defaultBuilder().paginationDelay(Duration.ZERO).build();
+
+        List<NewsdataResponse> pages = client.paginate(
+                Endpoint.COUNT_NEWS_V2, Map.of("q", "x", "interval", "hour")).toList();
+
+        assertEquals(2, pages.size());
+        assertBuckets(pages.get(0).results(), 3);
+        assertEquals(2, pages.get(1).results().size());
+        assertEquals(COUNT_BUCKETS[3], pages.get(1).results().get(0).get("date_time").asText());
+        assertEquals(COUNT_BUCKETS[4], pages.get(1).results().get(1).get("date_time").asText());
     }
 
     // ---- the quota split (one exception per 429 credit code) -------------

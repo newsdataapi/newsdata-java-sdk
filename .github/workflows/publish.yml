@@ -1,7 +1,8 @@
 name: Publish to Maven Central
 
 # Publishes to Maven Central (Sonatype Central Portal) when a v-prefixed tag
-# is pushed (e.g. v0.0.2). Optionally trigger manually from the Actions tab.
+# is pushed (vX.Y.Z, where X.Y.Z is pom.xml's <version>). Optionally trigger
+# manually from the Actions tab.
 #
 # Required GitHub secrets (one-time setup):
 #   MAVEN_USERNAME   - user token name from https://central.sonatype.com/account
@@ -11,7 +12,7 @@ name: Publish to Maven Central
 #   GPG_PASSPHRASE   - passphrase for the GPG key
 #
 # Maven Central does not yet support OIDC trusted publishing, so credentials
-# are stored as secrets. (Sonatype has trusted publishing on the roadmap.)
+# are stored as secrets.
 on:
   push:
     tags:
