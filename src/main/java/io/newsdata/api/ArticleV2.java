@@ -86,8 +86,7 @@ public record ArticleV2(
     /**
      * Whether a value is the API's "not in your plan" notice rather than real
      * data. The notice arrives in the field itself, so a withheld list field
-     * holds the single notice string and a withheld sentiment carries it in
-     * {@link ArticleV2Sentiment#label()}.
+     * holds the single notice string.
      *
      * @param value a field value, possibly {@code null}
      * @return {@code true} when the value is a plan notice

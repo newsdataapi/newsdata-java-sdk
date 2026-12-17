@@ -17,9 +17,9 @@ import com.fasterxml.jackson.databind.JsonNode;
  * platform adds later is still decoded; the keys today are {@code "negative"},
  * {@code "neutral"} and {@code "positive"}.
  *
- * <p>When your plan does not include sentiment, the API sends its notice
- * string in place of the object. It is decoded into {@link #label()} with an
- * empty score, where {@link ArticleV2#isPlanNotice(String)} recognises it.
+ * <p>If the API sends its "not in your plan" notice string in place of the
+ * object, it is decoded into {@link #label()} with an empty score, where
+ * {@link ArticleV2#isPlanNotice(String)} recognises it.
  *
  * @param label the winning class, or a plan notice
  * @param score confidence per class, as percentages; never {@code null}
@@ -35,8 +35,8 @@ public record ArticleV2Sentiment(String label, Map<String, Double> score) {
     }
 
     /**
-     * Decodes either the sentiment object or the bare notice string the API
-     * sends when the plan does not include sentiment.
+     * Decodes either the sentiment object or a bare notice string sent in its
+     * place.
      *
      * @param node the raw {@code ai.sentiment} JSON
      * @return the decoded sentiment, or {@code null} when there was none

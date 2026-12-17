@@ -13,10 +13,10 @@ import com.fasterxml.jackson.databind.JsonDeserializer;
  * field {@code null}.
  *
  * <p>Used by the v1 {@link Article}, whose list fields have always been
- * {@code null} when the API does not send them. On plans without the AI
- * add-ons the API replaces fields such as {@code ai_tag} with a "not in your
- * plan" notice string; that becomes a one-element list, which
- * {@link ArticleV2#isPlanNotice(String)} recognises.
+ * {@code null} when the API does not send them. The API replaces a field the
+ * plan does not include (such as {@code ai_region} outside the Corporate plan)
+ * with a "not in your plan" notice string; that becomes a one-element list,
+ * which {@link ArticleV2#isPlanNotice(String)} recognises.
  *
  * <p>Package-private: it is an implementation detail of {@link Article}.
  */

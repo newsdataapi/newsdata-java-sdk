@@ -163,9 +163,11 @@ paths from the narrowest place to the widest (`"mumbai,maharashtra,india"`), so
 do not split them on commas.
 
 A field your plan does not include arrives as the API's notice string in place
-of the data (`"ONLY AVAILABLE IN PAID PLANS"`). Decoding tolerates it — a list
-field holds the single notice, and a withheld sentiment carries it in
-`label()` — and `ArticleV2.isPlanNotice(value)` tells it apart from real data.
+of the data: `ai().region()` and `ai().organization()` outside the Corporate
+plan (`"ONLY AVAILABLE IN CORPORATE PLANS"`), and `ai().summary()` and
+`content()` on plans without them (`"ONLY AVAILABLE IN PAID PLANS"`). Decoding
+tolerates it — a list field holds the single notice — and
+`ArticleV2.isPlanNotice(value)` tells it apart from real data.
 
 If the results cannot be decoded at all, `articlesV2()` throws a
 `NewsdataException` carrying the decoding error rather than returning an empty

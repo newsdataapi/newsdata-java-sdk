@@ -21,11 +21,12 @@ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
  * <p>The crypto endpoint fills {@code coin}; the market endpoint fills
  * {@code symbol} and {@code marketId}.
  *
- * <p>On plans without the AI add-ons the API sends a plain notice string in
- * place of some fields: a list field then holds that one notice (see
- * {@link ArticleV2#isPlanNotice(String)}) and {@code sentimentStats} is
- * {@code null}. A field the API does not send (or sends as {@code null}) is
- * {@code null}.
+ * <p>The API sends a plain notice string in place of a field the plan does
+ * not include: {@code ai_region} and {@code ai_org} outside the Corporate
+ * plan, {@code ai_summary} and {@code content} on plans without them. A list
+ * field then holds that one notice (see
+ * {@link ArticleV2#isPlanNotice(String)}). A field the API does not send (or
+ * sends as {@code null}) is {@code null}.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record Article(

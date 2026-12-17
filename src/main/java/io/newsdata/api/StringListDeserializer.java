@@ -14,10 +14,11 @@ import com.fasterxml.jackson.databind.JsonNode;
  * Reads a {@code List<String>} that the API may also send as a single string.
  *
  * <p>The v2 list fields ({@code country}, {@code keyword}, {@code ai.tag}, …)
- * are JSON arrays, but the API replaces the whole field with one "not in your
- * plan" notice string when the plan does not include it. Plain list
- * deserialization fails on that; this yields a one-element list instead, which
- * {@link ArticleV2#isPlanNotice(String)} recognises.
+ * are JSON arrays, but the API replaces a field the plan does not include
+ * (such as {@code ai.region} outside the Corporate plan) with one "not in your
+ * plan" notice string. Plain list deserialization fails on that; this yields a
+ * one-element list instead, which {@link ArticleV2#isPlanNotice(String)}
+ * recognises.
  *
  * <p>Package-private: it is an implementation detail of {@link ArticleV2}.
  */
