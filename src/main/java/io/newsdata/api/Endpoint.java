@@ -52,8 +52,24 @@ public enum Endpoint {
     /** {@code /2/count/crypto} — crypto news counts per time interval. */
     COUNT_CRYPTO_V2("count_crypto_v2"),
 
-    /** {@code /2/websocket/register} — register a real-time query. */
-    WEBSOCKET_REGISTER("websocket_register"),
+    /** {@code /2/websocket/register/news} — register a real-time news query. */
+    WEBSOCKET_REGISTER_NEWS("websocket_register_news"),
+    /**
+     * {@code /2/websocket/register/market} — register a real-time
+     * financial-market query.
+     */
+    WEBSOCKET_REGISTER_MARKET("websocket_register_market"),
+    /**
+     * Register a real-time news query; the same endpoint as
+     * {@link #WEBSOCKET_REGISTER_NEWS}, whose key it returns.
+     *
+     * @deprecated Use {@link #WEBSOCKET_REGISTER_NEWS} instead, or
+     *             {@link #WEBSOCKET_REGISTER_MARKET} for market news.
+     *             {@code WEBSOCKET_REGISTER} will be removed in a future
+     *             release.
+     */
+    @Deprecated(forRemoval = true)
+    WEBSOCKET_REGISTER("websocket_register_news"),
     /** {@code /2/websocket/fetch} — list registered real-time queries. */
     WEBSOCKET_FETCH("websocket_fetch"),
     /** {@code /2/websocket/delete} — delete a registered real-time query. */

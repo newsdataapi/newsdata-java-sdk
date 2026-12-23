@@ -66,14 +66,16 @@ public final class Constants {
             Map.entry("count_market_v2", "2/count/market"),
             Map.entry("count_crypto_v2", "2/count/crypto"),
             // The real-time service is v2 only.
-            Map.entry("websocket_register", "2/websocket/register"),
+            Map.entry("websocket_register_news", "2/websocket/register/news"),
+            Map.entry("websocket_register_market", "2/websocket/register/market"),
             Map.entry("websocket_fetch", "2/websocket/fetch"),
             Map.entry("websocket_delete", "2/websocket/delete")
     );
 
     /** HTTP method per endpoint; anything absent is a {@code GET}. */
     public static final Map<String, String> ENDPOINT_METHODS = Map.of(
-            "websocket_register", "POST",
+            "websocket_register_news", "POST",
+            "websocket_register_market", "POST",
             "websocket_delete", "DELETE"
     );
 
@@ -82,12 +84,20 @@ public final class Constants {
      * they are exempt from the results-present check applied elsewhere.
      */
     public static final Set<String> RESULTS_OPTIONAL =
-            Set.of("websocket_register", "websocket_fetch", "websocket_delete");
+            Set.of("websocket_register_news", "websocket_register_market",
+                    "websocket_fetch", "websocket_delete");
 
     /** Real-time WebSocket endpoint. */
     public static final String WS_BASE_URL = "wss://ws.newsdata.io/ws/event";
 
-    /** The feed a registered query matches against; only news so far. */
+    /**
+     * The news feed's {@code news_type}.
+     *
+     * @deprecated No longer used by the client: the register endpoint now
+     *             selects the feed. {@code WS_NEWS_TYPE} will be removed in a
+     *             future release.
+     */
+    @Deprecated(forRemoval = true)
     public static final String WS_NEWS_TYPE = "news";
 
     /** Close code the server uses for a permanent connection rejection. */
@@ -311,15 +321,22 @@ public final class Constants {
             // Real-time query registration. The real-time service is v2 only,
             // so these are the v2 filter names. No date or paging filters apply
             // — a registered query matches news as it is published.
-            // `news_type` is not accepted from the caller: websocketRegister
-            // adds it after validation (so it also works with rawQuery).
-            Map.entry("websocket_register", Set.of(
+            Map.entry("websocket_register_news", Set.of(
                     "q", "q_in_title", "q_in_meta", "country", "exclude_country",
                     "category", "exclude_category", "language", "exclude_language",
                     "source_url", "exclude_source_url", "source_priority", "timezone",
                     "content", "image", "video", "remove_duplicate", "tag", "sentiment",
                     "sentiment_score", "region", "organization", "creator", "datatype",
                     "exclude_field"
+            )),
+            // Market query registration: the news set minus category,
+            // exclude_category and region, plus market_id.
+            Map.entry("websocket_register_market", Set.of(
+                    "q", "q_in_title", "q_in_meta", "country", "exclude_country",
+                    "language", "exclude_language", "source_url", "exclude_source_url",
+                    "source_priority", "timezone", "content", "image", "video",
+                    "remove_duplicate", "tag", "sentiment", "sentiment_score",
+                    "organization", "market_id", "creator", "datatype", "exclude_field"
             )),
             Map.entry("websocket_fetch", Set.<String>of()),
             Map.entry("websocket_delete", Set.of("registration_id"))

@@ -79,7 +79,9 @@ unchanged.
 | `client.countNewsV2(params)` | `/2/count/news` | News counts per time interval |
 | `client.countMarketV2(params)` | `/2/count/market` | Market news counts per time interval |
 | `client.countCryptoV2(params)` | `/2/count/crypto` | Crypto news counts per time interval |
-| `client.websocketRegister(params)` | `/2/websocket/register` | Register a real-time query |
+| `client.websocketRegisterNews(params)` | `/2/websocket/register/news` | Register a real-time news query |
+| `client.websocketRegisterMarket(params)` | `/2/websocket/register/market` | Register a real-time market news query (needs market access) |
+| `client.websocketRegister(params)` | `/2/websocket/register/news` | Deprecated: use `websocketRegisterNews` (or `websocketRegisterMarket` for market news) |
 | `client.websocketFetch()` | `/2/websocket/fetch` | List registered queries |
 | `client.websocketDelete(id)` | `/2/websocket/delete` | Delete a registered query |
 
@@ -219,7 +221,7 @@ client.paginate(Endpoint.NEWS_V2, Params.of().with("q", "news"))
 client.newsV2(Params.of().with("rawQuery", "q=bitcoin&country=us&language=en"));
 ```
 
-`rawQuery` is mutually exclusive with every other parameter and is parsed and validated against the endpoint's allowed keys before the request leaves; for the v1 count endpoints it must also carry `from_date` and `to_date`. It works with `scrollAll`, `paginate` and `websocketRegister` too: parameters are validated once, and the page cursor (or `news_type`) is added afterwards.
+`rawQuery` is mutually exclusive with every other parameter and is parsed and validated against the endpoint's allowed keys before the request leaves; for the v1 count endpoints it must also carry `from_date` and `to_date`. It works with `scrollAll`, `paginate`, `websocketRegisterNews` and `websocketRegisterMarket` too: parameters are validated once (each register method against its own keys), and the page cursor is added afterwards.
 
 ## Client-side validation
 
@@ -239,22 +241,41 @@ The real-time service is part of API v2. Register a query first — the returned
 `registration_id` identifies it from then on:
 
 ```java
-NewsdataResponse registered = client.websocketRegister(
+NewsdataResponse registered = client.websocketRegisterNews(
         Params.of().with("q", "bitcoin").with("language", "en"));
 String registrationId = registered.results().path("registration_id").asText();
 ```
 
-`websocketRegister` takes the same filter names as `newsV2` (`q`,
+`websocketRegisterNews` takes the same filter names as `newsV2` (`q`,
 `q_in_title`, `country`, `exclude_country`, `source_url`, `content`,
 `exclude_field`, `timezone`, …) — the date, paging and sorting filters, `id`
-and `url` don't apply to a standing query. Registering an identical query twice
-throws `NewsdataApiException` with status 409; the existing id is in its
-response body.
+and `url` don't apply to a standing query.
+
+For financial-market news, `websocketRegisterMarket` takes the filter names of
+`marketV2` the same way — `market_id` included (listing ids such as
+`aapl-us-vy`); `category`, `exclude_category` and `region` are not accepted and
+throw `NewsdataValidationException` before any request. It needs market access
+on your plan; without it the server answers 403, which throws
+`NewsdataAuthException`:
+
+```java
+NewsdataResponse market = client.websocketRegisterMarket(
+        Params.of().with("market_id", List.of("aapl-us-vy", "msft-us-vy")));
+```
+
+The original `websocketRegister` still registers a news query exactly as
+`websocketRegisterNews` does, but it is deprecated
+(`@Deprecated(forRemoval = true)`, so the compiler warns at every call) and
+will be removed in a future release.
+
+Registering an identical query twice throws `NewsdataApiException` with status
+409; the existing id is in its response body.
 
 `websocketFetch()` lists every registered query: `results()` is an array with
-one entry per query, carrying its `registration_id`, the filters it was
-registered with (`query`), how many devices are streaming it now
-(`active_clients`) and when one last connected (`last_used`, UTC).
+one entry per query, carrying its `registration_id`, its `stream_type` (`news`
+or `market`), the filters it was registered with (`query`), how many devices are
+streaming it now (`active_clients`) and when one last connected (`last_used`,
+UTC).
 `websocketDelete(id)` removes one. Once every registration the plan allows is
 in use, registering another throws a 429 `NewsdataRateLimitException` carrying
 the code `RegistrationLimitExceeded`; it is not retried, since only deleting a
@@ -262,7 +283,9 @@ registration frees a slot.
 
 Then stream. Each response carries `status`, `total_results` and `results` —
 read through `status()`, `totalResults()` and `results()` — and its articles
-use the v2 layout, so decode them with `articlesV2(…)`. The handler returns
+use the v2 layout, so decode them with `articlesV2(…)`. A market registration
+streams articles in the `marketV2` layout: read `marketId()` and `ticker()`;
+`category()` and `ai().region()` are empty. The handler returns
 `true` to keep streaming and `false` to stop:
 
 ```java
@@ -282,11 +305,14 @@ try (NewsDataApiWebSocket ws = new NewsDataApiWebSocket(client)) {
 the calling thread is interrupted. Closing from another thread — including via
 try-with-resources — ends an in-flight stream.
 
+A complete example that registers a demo query and streams until Ctrl-C is `webSocketStream()` in [`ExampleUsage.java`](src/test/java/io/newsdata/api/ExampleUsage.java); set `NEWSDATA_WS_TYPE=market` for a market query instead.
+
 Transient drops (network errors, server restarts, abnormal closes) are
 reconnected automatically with a capped exponential backoff. Build with
 `.reconnect(false)` to stop on the first disconnect instead. A permanent
 rejection — bad API key or unknown
-`registration_id`, exhausted API credits, or too many simultaneous devices — throws
+`registration_id`, missing market access (for a market registration),
+exhausted API credits, or too many simultaneous devices — throws
 `NewsdataWebSocketAuthException` and is **not** retried.
 
 When it refuses a connection, the server accepts the handshake, sends one error
@@ -294,8 +320,9 @@ response — `{"status":"error","results":{"message":"…","code":"…"}}` — a
 closes. That response never reaches your handler: it becomes the exception,
 whose message is the server's explanation, `errorCode()` its code and
 `responseBody()` the raw response. Close code **1008** is permanent; its reason
-is the bare code: `Unauthorized` or `InvalidRequest` (bad key or unknown
-`registration_id`), `ApiLimitExceeded` or `ApiKeyLimitExceeded` (credits used
+is the bare code: `Unauthorized` or `InvalidRequest` (bad key, unknown
+`registration_id`, or no market access for a market registration),
+`ApiLimitExceeded` or `ApiKeyLimitExceeded` (credits used
 up), `DeviceLimitExceeded` (more than 5 devices on one `registration_id`).
 Every other close code — `1011` (server error) and `1013` (the client read too
 slowly) included — is transient and reconnects; with `.reconnect(false)` it

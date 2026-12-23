@@ -237,38 +237,82 @@ public final class NewsDataApiClient {
     }
 
     /**
-     * Register a real-time WebSocket query. POST /2/websocket/register.
+     * Register a real-time WebSocket query for news.
+     * POST /2/websocket/register/news.
      *
      * <p>The real-time service is v2 only, so this takes the same filter names
      * as {@link #newsV2} ({@code q}, {@code q_in_title}, {@code country},
      * {@code exclude_country}, {@code source_url}, {@code content},
      * {@code exclude_field}, {@code timezone}, …); the date, paging and
      * sorting filters, {@code id} and {@code url} do not apply to a standing
-     * query. The new query's id is at {@code results.registration_id} — pass
-     * it to {@link NewsDataApiWebSocket#stream}.
+     * query. The streamed articles have the {@link #newsV2} layout. The new
+     * query's id is at {@code results.registration_id} — pass it to
+     * {@link NewsDataApiWebSocket#stream}.
      *
      * <p>Registering an identical query twice throws
      * {@link io.newsdata.api.exception.NewsdataApiException} with status 409;
      * the existing id is in its response body.
+     *
+     * <p>Replaces the deprecated {@link #websocketRegister(Map)}.
+     *
+     * @param params query filters (may be a single {@code rawQuery})
+     * @return the decoded response
      */
+    public NewsdataResponse websocketRegisterNews(Map<String, Object> params) {
+        return request(Endpoint.WEBSOCKET_REGISTER_NEWS.key(), params == null ? Map.of() : params);
+    }
+
+    /**
+     * Register a real-time WebSocket query for financial-market news.
+     * POST /2/websocket/register/market.
+     *
+     * <p>Needs market access on the plan; without it the server answers 403,
+     * which throws {@link io.newsdata.api.exception.NewsdataAuthException}.
+     * Takes the filter names of {@link #marketV2} that apply to a standing
+     * query, {@code market_id} included (listing ids such as
+     * {@code aapl-us-vy}); {@code category}, {@code exclude_category} and
+     * {@code region} are not accepted and throw
+     * {@link NewsdataValidationException} before any request. The streamed
+     * articles have the {@link #marketV2} layout: they carry
+     * {@link ArticleV2#marketId()} and {@link ArticleV2#ticker()}, and no
+     * {@code category} or {@code ai.region}. The new query's id is at
+     * {@code results.registration_id}; a duplicate throws with status 409 as
+     * for {@link #websocketRegisterNews(Map)}.
+     *
+     * @param params query filters (may be a single {@code rawQuery})
+     * @return the decoded response
+     */
+    public NewsdataResponse websocketRegisterMarket(Map<String, Object> params) {
+        return request(Endpoint.WEBSOCKET_REGISTER_MARKET.key(), params == null ? Map.of() : params);
+    }
+
+    /**
+     * Register a real-time WebSocket query for news.
+     * POST /2/websocket/register/news.
+     *
+     * <p>Takes exactly the parameters of {@link #websocketRegisterNews(Map)}
+     * and registers the same news query.
+     *
+     * @param params query filters (may be a single {@code rawQuery})
+     * @return the decoded response
+     * @deprecated Use {@link #websocketRegisterNews(Map)} instead, or
+     *             {@link #websocketRegisterMarket(Map)} for market news.
+     *             {@code websocketRegister} will be removed in a future
+     *             release.
+     */
+    @Deprecated(forRemoval = true)
     public NewsdataResponse websocketRegister(Map<String, Object> params) {
-        String endpoint = Endpoint.WEBSOCKET_REGISTER.key();
-        // news_type names the feed; it is added after validation, so a
-        // rawQuery (which must be the only caller parameter) works too.
-        Map<String, String> encoded = new LinkedHashMap<>(
-                Validator.validateAndEncode(endpoint, params == null ? Map.of() : params));
-        encoded.put("news_type", Constants.WS_NEWS_TYPE);
-        return send(endpoint, encoded);
+        return websocketRegisterNews(params);
     }
 
     /**
      * List the account's registered real-time queries. GET /2/websocket/fetch.
      *
      * <p>{@code results} is a list with one entry per query, each carrying its
-     * {@code registration_id}, the filters it was registered with
-     * ({@code query}), how many devices are streaming it now
-     * ({@code active_clients}) and when one last connected
-     * ({@code last_used}, UTC).
+     * {@code registration_id}, its {@code stream_type} ({@code news} or
+     * {@code market}), the filters it was registered with ({@code query}),
+     * how many devices are streaming it now ({@code active_clients}) and when
+     * one last connected ({@code last_used}, UTC).
      */
     public NewsdataResponse websocketFetch() {
         return request(Endpoint.WEBSOCKET_FETCH.key(), Map.of());

@@ -129,6 +129,58 @@ class ArticleV2Test {
         assertEquals("x", a.id());
     }
 
+    /** A market article as /2/market and a market real-time registration send
+     *  it: market_id and ticker, no category, no ai.region. */
+    private static final String MARKET_ARTICLE = """
+            {
+              "id": "1a2b3c4d5e6f708192a3b4c5d6e7f809",
+              "title": "Apple shares rise after earnings beat",
+              "meta_description": "Apple reported quarterly revenue above estimates.",
+              "content": "Full article text...",
+              "url": "https://www.example.com/markets/apple-earnings",
+              "published_at": "2026-10-22T20:05:00Z",
+              "fetched_at": "2026-10-22T20:07:11Z",
+              "datatype": "news",
+              "language": "english",
+              "country": ["united states of america"],
+              "keyword": ["earnings"],
+              "creator": ["John Roe"],
+              "market_id": ["aapl-us-vy"],
+              "ticker": ["AAPL"],
+              "duplicate": false,
+              "media": {"image_url": "https://www.example.com/images/apple.jpg", "video_url": null},
+              "source": {
+                "name": "Example Markets",
+                "url": "https://www.example.com",
+                "icon_url": "https://www.example.com/icon.png",
+                "priority": 2100
+              },
+              "ai": {
+                "summary": "Apple beat revenue estimates.",
+                "sentiment": {"label": "positive", "score": {"negative": 2.1, "neutral": 20.4, "positive": 77.5}},
+                "tag": ["stock market"],
+                "organization": ["apple inc"]
+              }
+            }""";
+
+    @Test
+    @DisplayName("a market-layout article decodes: market_id and ticker set, no category or ai.region")
+    void decodesMarketLayout() throws Exception {
+        ArticleV2 a = parse(MARKET_ARTICLE);
+
+        assertEquals("1a2b3c4d5e6f708192a3b4c5d6e7f809", a.id());
+        assertEquals("https://www.example.com/markets/apple-earnings", a.url());
+        assertEquals(List.of("aapl-us-vy"), a.marketId());
+        assertEquals(List.of("AAPL"), a.ticker());
+        assertEquals(List.of(), a.category());
+        assertEquals(List.of("united states of america"), a.country());
+        assertEquals("Example Markets", a.source().name());
+        assertEquals("positive", a.ai().sentiment().label());
+        assertEquals(List.of("stock market"), a.ai().tag());
+        assertEquals(List.of("apple inc"), a.ai().organization());
+        assertEquals(List.of(), a.ai().region());
+    }
+
     // ---- plan notices -----------------------------------------------------
 
     @Test

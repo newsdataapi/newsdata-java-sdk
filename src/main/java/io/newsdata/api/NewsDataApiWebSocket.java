@@ -32,13 +32,15 @@ import io.newsdata.api.exception.NewsdataWebSocketException;
  * filter names and responses carry the v2 envelope and article layout.
  *
  * <p>Registers, lists, and deletes the account's real-time queries and streams
- * the responses for a registered query. The management calls go through the
- * wrapped {@link NewsDataApiClient}:
+ * the responses for a registered query. A query matches news
+ * ({@link #websocketRegisterNews}) or financial-market news
+ * ({@link #websocketRegisterMarket}, which needs market access on the plan).
+ * The management calls go through the wrapped {@link NewsDataApiClient}:
  *
  * <pre>{@code
  * NewsDataApiClient client = NewsDataApiClient.builder().apiKey(apiKey).build();
  * try (NewsDataApiWebSocket ws = new NewsDataApiWebSocket(client)) {
- *     NewsdataResponse registered = ws.websocketRegister(Params.of().with("q", "bitcoin"));
+ *     NewsdataResponse registered = ws.websocketRegisterNews(Params.of().with("q", "bitcoin"));
  *     String id = registered.results().path("registration_id").asText();
  *
  *     // Streamed articles use the v2 layout.
@@ -172,9 +174,42 @@ public final class NewsDataApiWebSocket implements AutoCloseable {
 
     // ---- query management -------------------------------------------------
 
-    /** Register a real-time query. See {@link NewsDataApiClient#websocketRegister}. */
+    /**
+     * Register a real-time news query.
+     * See {@link NewsDataApiClient#websocketRegisterNews}.
+     *
+     * @param params query filters (may be a single {@code rawQuery})
+     * @return the decoded response
+     */
+    public NewsdataResponse websocketRegisterNews(Map<String, Object> params) {
+        return client.websocketRegisterNews(params);
+    }
+
+    /**
+     * Register a real-time financial-market query; needs market access on the
+     * plan. See {@link NewsDataApiClient#websocketRegisterMarket}.
+     *
+     * @param params query filters (may be a single {@code rawQuery})
+     * @return the decoded response
+     */
+    public NewsdataResponse websocketRegisterMarket(Map<String, Object> params) {
+        return client.websocketRegisterMarket(params);
+    }
+
+    /**
+     * Register a real-time news query. Takes exactly the parameters of
+     * {@link #websocketRegisterNews(Map)} and registers the same news query.
+     *
+     * @param params query filters (may be a single {@code rawQuery})
+     * @return the decoded response
+     * @deprecated Use {@link #websocketRegisterNews(Map)} instead, or
+     *             {@link #websocketRegisterMarket(Map)} for market news.
+     *             {@code websocketRegister} will be removed in a future
+     *             release.
+     */
+    @Deprecated(forRemoval = true)
     public NewsdataResponse websocketRegister(Map<String, Object> params) {
-        return client.websocketRegister(params);
+        return client.websocketRegisterNews(params);
     }
 
     /** List registered queries. See {@link NewsDataApiClient#websocketFetch}. */
@@ -203,7 +238,11 @@ public final class NewsDataApiWebSocket implements AutoCloseable {
     /**
      * Connect and hand each response to {@code handler} as it arrives.
      * Responses carry {@code status}, {@code total_results} and
-     * {@code results}, and their articles use the v2 layout.
+     * {@code results}, and their articles use the v2 layout: that of
+     * {@link NewsDataApiClient#newsV2}, or of
+     * {@link NewsDataApiClient#marketV2} for a market registration (with
+     * {@link ArticleV2#marketId()} and {@link ArticleV2#ticker()}, no
+     * {@code category} or {@code ai.region}).
      *
      * <p>Blocks until the handler returns {@code false}, the instance is
      * closed, the calling thread is interrupted, or — with reconnect
@@ -430,8 +469,9 @@ public final class NewsDataApiWebSocket implements AutoCloseable {
      *
      * <p>On a refusal the server accepts the handshake, sends one error
      * response ({@code {"status":"error","results":{"message":...,"code":...}}})
-     * and closes. Close 1008 is permanent: bad API key or unknown
-     * registration_id ({@code Unauthorized}, {@code InvalidRequest}), exhausted
+     * and closes. Close 1008 is permanent: bad API key, unknown
+     * registration_id, or no market access for a market registration
+     * ({@code Unauthorized}, {@code InvalidRequest}), exhausted
      * credits ({@code ApiLimitExceeded}, {@code ApiKeyLimitExceeded}), or too
      * many devices on one registration_id ({@code DeviceLimitExceeded}); the
      * close reason is that bare code. Those always throw. Every other close
