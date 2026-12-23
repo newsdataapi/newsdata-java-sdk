@@ -29,18 +29,18 @@ dependency is Jackson for JSON. Thread-safe.
 <dependency>
     <groupId>io.newsdata</groupId>
     <artifactId>newsdataapi</artifactId>
-    <version>0.5.0</version>
+    <version>0.6.0</version>
 </dependency>
 ```
 
 ### Gradle (Kotlin DSL)
 ```kotlin
-implementation("io.newsdata:newsdataapi:0.5.0")
+implementation("io.newsdata:newsdataapi:0.6.0")
 ```
 
 ### Gradle (Groovy DSL)
 ```groovy
-implementation 'io.newsdata:newsdataapi:0.5.0'
+implementation 'io.newsdata:newsdataapi:0.6.0'
 ```
 
 ## Quickstart
