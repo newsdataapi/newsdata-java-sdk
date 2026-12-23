@@ -465,7 +465,8 @@ class NewsDataApiClientTest {
 
     @ParameterizedTest
     @EnumSource(value = Endpoint.class, names = {
-            "SOURCES", "SOURCES_V2", "WEBSOCKET_REGISTER", "WEBSOCKET_FETCH", "WEBSOCKET_DELETE"})
+            "SOURCES", "SOURCES_V2", "WEBSOCKET_REGISTER_NEWS", "WEBSOCKET_REGISTER_MARKET",
+            "WEBSOCKET_REGISTER", "WEBSOCKET_FETCH", "WEBSOCKET_DELETE"})
     void pagingHelpersRejectEndpointsThatDoNotPageWithoutARequest(Endpoint endpoint) {
         AtomicInteger requests = new AtomicInteger();
         server.createContext("/", exchange -> {

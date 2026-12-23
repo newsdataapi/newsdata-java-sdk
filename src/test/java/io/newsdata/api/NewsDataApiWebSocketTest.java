@@ -7,12 +7,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -29,6 +34,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import io.newsdata.api.exception.NewsdataRateLimitException;
 import io.newsdata.api.exception.NewsdataValidationException;
@@ -509,64 +517,320 @@ class NewsDataApiWebSocketTest {
 
     // ---- query management -------------------------------------------------
 
+    private static final String REGISTERED =
+            "{\"status\":\"success\",\"results\":{\"registration_id\":\"reg-9\"}}";
+
+    /**
+     * Mock the {@code feed} ({@code news} or {@code market}) register endpoint;
+     * each request's decoded query goes into {@code queries}.
+     */
+    private void captureRegister(String feed, List<String> queries) {
+        handleV2("websocket/register/" + feed, exchange -> {
+            queries.add(exchange.getRequestURI().getQuery());
+            respond(exchange, 200, REGISTERED);
+        });
+    }
+
+    /**
+     * Mock every register endpoint (the context also matches the paths below
+     * it) and count the requests that reach one.
+     */
+    private AtomicInteger countRegister() {
+        AtomicInteger calls = new AtomicInteger();
+        handleV2("websocket/register", exchange -> {
+            calls.incrementAndGet();
+            respond(exchange, 200, REGISTERED);
+        });
+        return calls;
+    }
+
+    /** The decoded query's parameters, split on '&'. */
+    private static Set<String> pairs(String query) {
+        return new HashSet<>(Arrays.asList(query.split("&")));
+    }
+
     @Test
-    void websocketRegisterPostsWithNewsType() {
+    void websocketRegisterNewsPostsToTheNewsEndpointWithoutNewsType() {
         AtomicReference<String> method = new AtomicReference<>();
         AtomicReference<String> query = new AtomicReference<>();
-        handleV2("websocket/register", exchange -> {
+        handleV2("websocket/register/news", exchange -> {
             method.set(exchange.getRequestMethod());
             query.set(exchange.getRequestURI().getQuery());
-            respond(exchange, 200,
-                    "{\"status\":\"success\",\"results\":{\"registration_id\":\"reg-9\"}}");
+            respond(exchange, 200, REGISTERED);
         });
 
-        var response = client().websocketRegister(Params.of().with("q", "bitcoin"));
+        var response = client().websocketRegisterNews(
+                Params.of().with("q", "bitcoin").with("category", "business"));
 
         assertEquals("POST", method.get());
-        assertTrue(query.get().contains("news_type=news"), query.get());
-        assertTrue(query.get().contains("q=bitcoin"), query.get());
+        assertFalse(query.get().contains("news_type"), query.get());
+        var sent = pairs(query.get());
+        assertTrue(sent.contains("q=bitcoin"), query.get());
+        assertTrue(sent.contains("category=business"), query.get());
         assertEquals("reg-9", response.results().path("registration_id").asText());
     }
 
     @Test
-    void websocketRegisterWithRawQuerySendsItsParametersPlusNewsType() {
+    void websocketRegisterNewsWithRawQuerySendsItsParameters() {
         AtomicReference<String> query = new AtomicReference<>();
-        handleV2("websocket/register", exchange -> {
+        handleV2("websocket/register/news", exchange -> {
             query.set(exchange.getRequestURI().getQuery());
-            respond(exchange, 200,
-                    "{\"status\":\"success\",\"results\":{\"registration_id\":\"reg-9\"}}");
+            respond(exchange, 200, REGISTERED);
         });
 
-        client().websocketRegister(Params.of().with("rawQuery", "q=bitcoin&language=en"));
+        client().websocketRegisterNews(Params.of().with("rawQuery", "q=bitcoin&language=en"));
 
         assertTrue(query.get().contains("q=bitcoin"), query.get());
         assertTrue(query.get().contains("language=en"), query.get());
-        assertTrue(query.get().contains("news_type=news"), query.get());
     }
 
     @Test
-    void websocketRegisterRejectsACallerSuppliedNewsType() {
-        AtomicInteger calls = new AtomicInteger();
-        handleV2("websocket/register", exchange -> {
-            calls.incrementAndGet();
-            respond(exchange, 200, "{\"status\":\"success\",\"results\":{}}");
-        });
+    void websocketRegisterNewsRejectsACallerSuppliedNewsType() {
+        AtomicInteger calls = countRegister();
 
-        assertThrows(NewsdataValidationException.class,
-                () -> client().websocketRegister(Params.of().with("q", "x").with("news_type", "market")));
+        var market = assertThrows(NewsdataValidationException.class,
+                () -> client().websocketRegisterNews(Params.of().with("q", "x").with("news_type", "market")));
+        assertEquals("news_type", market.param());
+        // The endpoint selects the feed, so no news_type value is accepted.
+        var news = assertThrows(NewsdataValidationException.class,
+                () -> client().websocketRegisterNews(Params.of().with("q", "x").with("news_type", "news")));
+        assertEquals("news_type", news.param());
         assertEquals(0, calls.get(), "nothing may be sent");
     }
 
     @Test
-    void websocketRegisterDoesNotMutateCallerParams() {
-        handleV2("websocket/register", exchange ->
-                respond(exchange, 200, "{\"status\":\"success\",\"results\":{}}"));
+    void websocketRegisterNewsRejectsMarketId() {
+        AtomicInteger calls = countRegister();
 
-        var params = Params.of().with("q", "bitcoin");
-        client().websocketRegister(params);
+        var err = assertThrows(NewsdataValidationException.class,
+                () -> client().websocketRegisterNews(
+                        Params.of().with("market_id", List.of("aapl-us-vy"))));
+        assertEquals("market_id", err.param());
+        assertEquals(0, calls.get(), "nothing may be sent");
+    }
 
-        assertTrue(!params.containsKey("news_type"),
-                "websocketRegister leaked news_type into the caller's params");
+    @Test
+    void websocketRegisterMarketPostsToTheMarketEndpointWithoutNewsType() {
+        AtomicReference<String> method = new AtomicReference<>();
+        AtomicReference<String> query = new AtomicReference<>();
+        handleV2("websocket/register/market", exchange -> {
+            method.set(exchange.getRequestMethod());
+            query.set(exchange.getRequestURI().getQuery());
+            respond(exchange, 200, REGISTERED);
+        });
+
+        var response = client().websocketRegisterMarket(Params.of()
+                .with("market_id", List.of("aapl-us-vy", "msft-us-vy"))
+                .with("image", true));
+
+        assertEquals("POST", method.get());
+        assertFalse(query.get().contains("news_type"), query.get());
+        var sent = pairs(query.get());
+        assertTrue(sent.contains("market_id=aapl-us-vy,msft-us-vy"), query.get());
+        assertTrue(sent.contains("image=1"), query.get());
+        assertTrue(sent.contains("apikey=key"), query.get());
+        assertEquals("reg-9", response.results().path("registration_id").asText());
+    }
+
+    @Test
+    void websocketRegisterMarketAcceptsEveryMarketFilter() {
+        List<String> queries = new CopyOnWriteArrayList<>();
+        captureRegister("market", queries);
+
+        for (String name : Constants.FILTERS.get("websocket_register_market")) {
+            Object value = Constants.BOOL_PARAMS.contains(name) ? true
+                    : name.equals("sentiment_score") ? 50 : "x";
+            var params = Params.of().with(name, value);
+            if (name.equals("sentiment_score")) params.put("sentiment", "positive");
+            client().websocketRegisterMarket(params);
+        }
+
+        assertEquals(23, queries.size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"category", "exclude_category", "region"})
+    void websocketRegisterMarketRejectsNewsOnlyFilters(String name) {
+        AtomicInteger calls = countRegister();
+
+        var err = assertThrows(NewsdataValidationException.class,
+                () -> client().websocketRegisterMarket(
+                        Params.of().with("q", "earnings").with(name, "x")));
+        assertEquals(name, err.param());
+        assertEquals(0, calls.get(), "nothing may be sent");
+    }
+
+    @Test
+    void unsupportedFilterErrorNamesTheRegisterEndpoint() {
+        AtomicInteger calls = countRegister();
+
+        var market = assertThrows(NewsdataValidationException.class,
+                () -> client().websocketRegisterMarket(
+                        Params.of().with("market_id", "aapl-us-vy").with("category", "business")));
+        assertEquals("unsupported parameter for the websocket_register_market endpoint: category", market.getMessage());
+        var news = assertThrows(NewsdataValidationException.class,
+                () -> client().websocketRegisterNews(Params.of().with("market_id", "aapl-us-vy")));
+        assertEquals("unsupported parameter for the websocket_register_news endpoint: market_id", news.getMessage());
+        assertEquals(0, calls.get(), "nothing may be sent");
+    }
+
+    @Test
+    void websocketRegisterMarketRejectsACallerSuppliedNewsType() {
+        AtomicInteger calls = countRegister();
+
+        for (String value : List.of("market", "news")) {
+            var err = assertThrows(NewsdataValidationException.class,
+                    () -> client().websocketRegisterMarket(
+                            Params.of().with("q", "x").with("news_type", value)));
+            assertEquals("news_type", err.param());
+        }
+        assertEquals(0, calls.get(), "nothing may be sent");
+    }
+
+    // Each register method checks rawQuery against its own keys: an off-list
+    // key inside rawQuery is rejected exactly like an off-list parameter.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "market | q=earnings&category=business      | category",
+            "market | q=earnings&exclude_category=sports | exclude_category",
+            "market | q=earnings&region=london           | region",
+            "market | news_type=news&q=earnings          | news_type",
+            "news   | market_id=aapl-us-vy               | market_id",
+            "news   | news_type=market&q=earnings        | news_type",
+    })
+    void registerRawQueryTakesOnlyItsOwnParameters(String type, String rawQuery, String param) {
+        AtomicInteger calls = countRegister();
+        var params = Params.of().with("rawQuery", rawQuery);
+
+        var err = assertThrows(NewsdataValidationException.class, () -> {
+            if (type.equals("market")) {
+                client().websocketRegisterMarket(params);
+            } else {
+                client().websocketRegisterNews(params);
+            }
+        });
+        assertEquals(param, err.param());
+        assertEquals(0, calls.get(), "nothing may be sent");
+    }
+
+    @Test
+    void websocketRegisterMarketWithRawQuerySendsItsParameters() {
+        AtomicReference<String> query = new AtomicReference<>();
+        handleV2("websocket/register/market", exchange -> {
+            query.set(exchange.getRequestURI().getQuery());
+            respond(exchange, 200, REGISTERED);
+        });
+
+        client().websocketRegisterMarket(
+                Params.of().with("rawQuery", "q=earnings&market_id=aapl-us-vy"));
+
+        var sent = pairs(query.get());
+        assertTrue(sent.contains("q=earnings"), query.get());
+        assertTrue(sent.contains("market_id=aapl-us-vy"), query.get());
+    }
+
+    @Test
+    void websocketRegisterMarketKeepsTheSharedValidationRules() {
+        AtomicInteger calls = countRegister();
+
+        assertThrows(NewsdataValidationException.class,
+                () -> client().websocketRegisterMarket(
+                        Params.of().with("q", "a").with("q_in_title", "b")));
+        assertThrows(NewsdataValidationException.class,
+                () -> client().websocketRegisterMarket(
+                        Params.of().with("q", "a").with("sentiment_score", 50)));
+        assertEquals(0, calls.get(), "nothing may be sent");
+    }
+
+    @Test
+    void webSocketClassRegisterMethodsPostToTheirOwnEndpoints() {
+        List<String> news = new CopyOnWriteArrayList<>();
+        List<String> market = new CopyOnWriteArrayList<>();
+        captureRegister("news", news);
+        captureRegister("market", market);
+
+        try (NewsDataApiWebSocket ws = new NewsDataApiWebSocket(client())) {
+            ws.websocketRegisterNews(Params.of().with("q", "pizza"));
+            ws.websocketRegisterMarket(Params.of().with("market_id", List.of("aapl-us-vy")));
+        }
+
+        assertEquals(1, news.size());
+        assertTrue(pairs(news.get(0)).contains("q=pizza"), news.get(0));
+        assertEquals(1, market.size());
+        assertTrue(pairs(market.get(0)).contains("market_id=aapl-us-vy"), market.get(0));
+    }
+
+    // ---- deprecated websocketRegister ---------------------------------------
+
+    @Test
+    void deprecatedRegisterIsMarkedForRemoval() throws Exception {
+        for (Class<?> cls : List.of(NewsDataApiClient.class, NewsDataApiWebSocket.class)) {
+            Deprecated deprecated = cls.getMethod("websocketRegister", Map.class)
+                    .getAnnotation(Deprecated.class);
+            assertTrue(deprecated != null, cls.getSimpleName() + ".websocketRegister is deprecated");
+            assertTrue(deprecated.forRemoval(), cls.getSimpleName() + ".websocketRegister is for removal");
+            assertEquals("", deprecated.since(), "no release is named yet");
+
+            for (String name : List.of("websocketRegisterNews", "websocketRegisterMarket")) {
+                assertTrue(cls.getMethod(name, Map.class).getAnnotation(Deprecated.class) == null,
+                        cls.getSimpleName() + "." + name + " is not deprecated");
+            }
+        }
+    }
+
+    @Test
+    void deprecatedRegisterKeepsTheNewsSignature() throws Exception {
+        for (Class<?> cls : List.of(NewsDataApiClient.class, NewsDataApiWebSocket.class)) {
+            Method old = cls.getMethod("websocketRegister", Map.class);
+            Method news = cls.getMethod("websocketRegisterNews", Map.class);
+            assertEquals(news.getReturnType(), old.getReturnType());
+            assertEquals(List.of(news.getParameterTypes()), List.of(old.getParameterTypes()));
+            assertEquals(List.of(news.getExceptionTypes()), List.of(old.getExceptionTypes()));
+        }
+    }
+
+    @Test
+    @SuppressWarnings("removal")   // the deprecated method is the subject under test
+    void deprecatedRegisterStillRegistersNews() {
+        List<String> queries = new CopyOnWriteArrayList<>();
+        captureRegister("news", queries);
+
+        var fromClient = client().websocketRegister(
+                Params.of().with("q", "pizza").with("category", "business"));
+        assertEquals("reg-9", fromClient.results().path("registration_id").asText());
+        try (NewsDataApiWebSocket ws = new NewsDataApiWebSocket(client())) {
+            var fromWs = ws.websocketRegister(
+                    Params.of().with("q", "pizza").with("category", "business"));
+            assertEquals("reg-9", fromWs.results().path("registration_id").asText());
+        }
+
+        assertEquals(2, queries.size());
+        for (String query : queries) {
+            assertTrue(pairs(query).containsAll(Set.of("q=pizza", "category=business")), query);
+            assertFalse(query.contains("news_type"), query);
+        }
+    }
+
+    @Test
+    @SuppressWarnings("removal")   // the deprecated method is the subject under test
+    void deprecatedRegisterTakesOnlyTheNewsParameters() {
+        AtomicInteger calls = countRegister();
+
+        var newsType = assertThrows(NewsdataValidationException.class,
+                () -> client().websocketRegister(Params.of().with("q", "x").with("news_type", "market")));
+        assertEquals("news_type", newsType.param());
+        var rawNewsType = assertThrows(NewsdataValidationException.class,
+                () -> client().websocketRegister(Params.of().with("rawQuery", "news_type=market&q=x")));
+        assertEquals("news_type", rawNewsType.param());
+        var marketId = assertThrows(NewsdataValidationException.class,
+                () -> client().websocketRegister(Params.of().with("market_id", "aapl-us-vy")));
+        assertEquals("market_id", marketId.param());
+        try (NewsDataApiWebSocket ws = new NewsDataApiWebSocket(client())) {
+            var wsNewsType = assertThrows(NewsdataValidationException.class,
+                    () -> ws.websocketRegister(Params.of().with("q", "x").with("news_type", "news")));
+            assertEquals("news_type", wsNewsType.param());
+        }
+        assertEquals(0, calls.get(), "nothing may be sent");
     }
 
     @Test
@@ -588,7 +852,10 @@ class NewsDataApiWebSocketTest {
                 "{\"status\":\"success\",\"total_results\":1,\"results\":[{"
                         + "\"registration_id\":\"reg-9\",\"active_clients\":2,"
                         + "\"last_used\":\"2026-11-20T10:15:00Z\","
-                        + "\"news_type\":\"news\",\"query\":{\"q\":\"pizza\"}}]}"));
+                        + "\"stream_type\":\"news\",\"query\":{\"q\":\"pizza\"}},{"
+                        + "\"registration_id\":\"reg-10\",\"active_clients\":0,"
+                        + "\"last_used\":null,\"stream_type\":\"market\","
+                        + "\"query\":{\"market_id\":\"aapl-us-vy\"}}]}"));
 
         var response = client().websocketFetch();
 
@@ -598,7 +865,12 @@ class NewsDataApiWebSocketTest {
         assertEquals("reg-9", entry.path("registration_id").asText());
         assertEquals(2, entry.path("active_clients").asInt());
         assertEquals("2026-11-20T10:15:00Z", entry.path("last_used").asText());
+        assertEquals("news", entry.path("stream_type").asText());
         assertEquals("pizza", entry.path("query").path("q").asText());
+        var market = response.results().get(1);
+        assertEquals("reg-10", market.path("registration_id").asText());
+        assertEquals("market", market.path("stream_type").asText());
+        assertEquals("aapl-us-vy", market.path("query").path("market_id").asText());
     }
 
     @Test
@@ -633,25 +905,60 @@ class NewsDataApiWebSocketTest {
 
     // ---- API version 2 ----------------------------------------------------
     // The real-time service moved to API version 2: the management endpoints
-    // sit under /2/, news_type names the v2 news feed, and a registration
-    // takes the v2 filter vocabulary only.
+    // sit under /2/, and a registration takes the v2 filter vocabulary only.
 
     @Test
     void websocketEndpointsAreUnderApiVersion2() {
-        assertEquals("2/websocket/register",
-                Constants.ENDPOINT_PATHS.get("websocket_register"));
+        assertEquals("2/websocket/register/news",
+                Constants.ENDPOINT_PATHS.get("websocket_register_news"));
+        assertEquals("2/websocket/register/market",
+                Constants.ENDPOINT_PATHS.get("websocket_register_market"));
         assertEquals("2/websocket/fetch", Constants.ENDPOINT_PATHS.get("websocket_fetch"));
         assertEquals("2/websocket/delete", Constants.ENDPOINT_PATHS.get("websocket_delete"));
     }
 
     @Test
-    void newsTypeNamesTheV2NewsFeed() {
+    @SuppressWarnings("removal")   // the deprecated constant is the subject under test
+    void deprecatedNewsTypeConstantKeepsItsValue() throws Exception {
         assertEquals("news", Constants.WS_NEWS_TYPE);
+        Deprecated deprecated = Constants.class.getField("WS_NEWS_TYPE").getAnnotation(Deprecated.class);
+        assertTrue(deprecated != null && deprecated.forRemoval(), "WS_NEWS_TYPE is deprecated for removal");
+    }
+
+    @Test
+    void marketRegisterFiltersAreTheNewsFiltersAdjusted() {
+        var expected = new HashSet<>(Constants.FILTERS.get("websocket_register_news"));
+        expected.removeAll(Set.of("category", "exclude_category", "region"));
+        expected.add("market_id");
+
+        var market = Constants.FILTERS.get("websocket_register_market");
+        assertEquals(expected, market);
+        assertEquals(23, market.size());
+        assertFalse(market.contains("news_type"));
+        assertFalse(Constants.FILTERS.get("websocket_register_news").contains("news_type"));
+        for (String name : List.of("from_date", "to_date", "page", "size", "sort")) {
+            assertFalse(market.contains(name), name + " does not apply to a standing query");
+        }
+    }
+
+    @Test
+    @SuppressWarnings("removal")   // the deprecated identifier is checked too
+    void registerEndpointIdentifiersAreTheTwoPostEndpoints() throws Exception {
+        assertEquals("websocket_register_news", Endpoint.WEBSOCKET_REGISTER_NEWS.key());
+        assertEquals("websocket_register_market", Endpoint.WEBSOCKET_REGISTER_MARKET.key());
+        for (Endpoint e : List.of(Endpoint.WEBSOCKET_REGISTER_NEWS, Endpoint.WEBSOCKET_REGISTER_MARKET)) {
+            assertEquals("POST", Constants.ENDPOINT_METHODS.get(e.key()), e.name());
+            assertTrue(Constants.RESULTS_OPTIONAL.contains(e.key()), e.name());
+        }
+        // The deprecated identifier registers news, as the news one does.
+        assertEquals(Endpoint.WEBSOCKET_REGISTER_NEWS.key(), Endpoint.WEBSOCKET_REGISTER.key());
+        Deprecated deprecated = Endpoint.class.getField("WEBSOCKET_REGISTER").getAnnotation(Deprecated.class);
+        assertTrue(deprecated != null && deprecated.forRemoval(), "WEBSOCKET_REGISTER is deprecated for removal");
     }
 
     @Test
     void registerTakesTheV2FilterNames() {
-        var filters = Constants.FILTERS.get("websocket_register");
+        var filters = Constants.FILTERS.get("websocket_register_news");
         for (String name : List.of(
                 "q_in_title", "q_in_meta", "exclude_country", "exclude_category",
                 "exclude_language", "source_url", "exclude_source_url",
@@ -674,13 +981,13 @@ class NewsDataApiWebSocketTest {
     @Test
     void registerRejectsAV1FilterName() {
         assertThrows(NewsdataValidationException.class,
-                () -> client().websocketRegister(Params.of().with("qInTitle", "pizza")));
+                () -> client().websocketRegisterNews(Params.of().with("qInTitle", "pizza")));
     }
 
     @Test
     void registerKeepsTheV2SourceUrlMutexGroup() {
         assertThrows(NewsdataValidationException.class,
-                () -> client().websocketRegister(Params.of()
+                () -> client().websocketRegisterNews(Params.of()
                         .with("source_url", "a.com")
                         .with("exclude_source_url", "b.com")));
     }
@@ -691,7 +998,7 @@ class NewsDataApiWebSocketTest {
     @Test
     void registrationLimitExceededKeepsTheBaseException() {
         AtomicInteger calls = new AtomicInteger();
-        handleV2("websocket/register", exchange -> {
+        handleV2("websocket/register/news", exchange -> {
             calls.incrementAndGet();
             respond(exchange, 429, "{\"status\":\"error\",\"results\":{"
                     + "\"message\":\"limit\",\"code\":\"RegistrationLimitExceeded\"}}");
@@ -704,7 +1011,7 @@ class NewsDataApiWebSocketTest {
                 .build();
 
         var err = assertThrows(NewsdataRateLimitException.class,
-                () -> client.websocketRegister(Params.of().with("q", "x")));
+                () -> client.websocketRegisterNews(Params.of().with("q", "x")));
         assertEquals(NewsdataRateLimitException.class, err.getClass(),
                 "registration slots are not credits, so no subclass applies");
         assertEquals(1, calls.get(), "a full registration set must not retry");
